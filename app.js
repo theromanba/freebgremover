@@ -5,7 +5,8 @@ const BRAND = 'FreeBgRemover';
 // ============================================================
 
 const LIB_URL = 'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm';
-const MAX_SIDE = 4096;          // downscale very large images before processing
+const PUBLIC_PATH = 'https://staticimgly.com/@imgly/background-removal-data/1.7.0/dist/';
+const MAX_SIDE = 2560;          // cap longest side: fast + safe memory on phones
 const MAX_FILE_MB = 30;
 
 const $ = (id) => document.getElementById(id);
@@ -14,24 +15,38 @@ const els = {
   dropzone: $('dropzone'), fileInput: $('fileInput'), browseBtn: $('browseBtn'),
   sampleBtn: $('sampleBtn'), progressLabel: $('progressLabel'),
   progressBar: $('progressBar'), progressPct: $('progressPct'), progressNote: $('progressNote'),
+  stageList: $('stageList'), elapsed: $('elapsed'),
+  aiStatus: $('aiStatus'),
   sizeLine: $('sizeLine'), compare: $('compare'), beforeWrap: $('beforeWrap'),
   beforeImg: $('beforeImg'), afterImg: $('afterImg'), handle: $('compareHandle'),
   bgOptions: $('bgOptions'), customColor: $('customColor'),
   dlPng: $('downloadPngBtn'), dlJpg: $('downloadJpgBtn'), againBtn: $('againBtn'),
-  error: $('errorBox'),
+  error: $('errorBox'), errorText: $('errorText'), retryBtn: $('retryBtn'),
 };
 
 document.querySelectorAll('[data-brand]').forEach((el) => { el.textContent = BRAND; });
 document.title = document.title.replaceAll('FreeBgRemover', BRAND);
 
-let removeBackgroundFn = null;  // cached library function
-let originalUrl = null;         // object URL of (possibly downscaled) input
-let resultBlob = null;          // transparent PNG blob from the model
+let lib = null;                 // { removeBackground, preload }
+let libPromise = null;
+let originalUrl = null;
+let resultBlob = null;
 let resultUrl = null;
-let resultImg = null;           // decoded result image for compositing
+let resultImg = null;
 let baseName = 'image';
-let chosenBg = 'transparent';   // 'transparent' | '#hex' | 'gradient:name'
+let chosenBg = 'transparent';
 let busy = false;
+let lastFile = null;            // kept so Retry can re-run without re-picking
+// IMPORTANT (root-cause fix): @imgly/background-removal memoizes its
+// model/session init by JSON.stringify(config) — including REJECTED
+// promises. One interrupted model download therefore poisoned every
+// later attempt with the same config until page reload. We keep the
+// config identical while things work (session reuse = fast), and bump
+// configVersion after any failure so the next attempt gets a fresh
+// init (and, on retry, a cache-bypassing model download).
+let configVersion = 0;
+let aiReady = false;
+let goodFresh = false; // reuse the config that last succeeded (session reuse)
 
 const GRADIENTS = {
   violet: ['#7c3aed', '#2563eb'],
@@ -44,8 +59,9 @@ function show(step) {
   els.progress.hidden = step !== 'progress';
   els.result.hidden = step !== 'result';
 }
-function showError(msg) {
-  els.error.textContent = msg;
+function showError(msg, canRetry = true) {
+  els.errorText.textContent = msg;
+  els.retryBtn.hidden = !canRetry || !lastFile;
   els.error.hidden = false;
 }
 function clearError() { els.error.hidden = true; }
@@ -54,6 +70,165 @@ function fmtBytes(n) {
   if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
   return (n / 1024 / 1024).toFixed(2) + ' MB';
 }
+function releaseResult() {
+  if (originalUrl) { URL.revokeObjectURL(originalUrl); originalUrl = null; }
+  if (resultUrl) { URL.revokeObjectURL(resultUrl); resultUrl = null; }
+  resultBlob = null;
+  resultImg = null;
+  els.beforeImg.removeAttribute('src');
+  els.afterImg.removeAttribute('src');
+}
+
+// ---------- staged progress UX ----------
+const STAGES = [
+  { id: 'read', label: 'Reading image' },
+  { id: 'download', label: 'Downloading AI model' },
+  { id: 'detect', label: 'Detecting subject' },
+  { id: 'remove', label: 'Removing background' },
+  { id: 'refine', label: 'Refining edges' },
+  { id: 'prepare', label: 'Preparing download' },
+];
+let stageIdx = 0;
+let shownPct = 0;
+let pctCap = 0;
+let pctTimer = null;
+let elapsedTimer = null;
+let runStartedAt = 0;
+
+function renderStages() {
+  els.stageList.innerHTML = STAGES.map((s, i) => {
+    const cls = i < stageIdx ? 'done' : i === stageIdx ? 'active' : '';
+    const mark = i < stageIdx
+      ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 13 4 4L19 7"/></svg>'
+      : '<span class="stage-dot"></span>';
+    return `<li class="stage ${cls}"><span class="stage-mark">${mark}</span>${s.label}</li>`;
+  }).join('');
+}
+function setStage(id, cap) {
+  const i = STAGES.findIndex((s) => s.id === id);
+  if (i > stageIdx) stageIdx = i;
+  if (cap !== undefined) pctCap = Math.max(pctCap, cap);
+  els.progressLabel.textContent = STAGES[stageIdx].label + '…';
+  renderStages();
+}
+function startProgress() {
+  stageIdx = 0; shownPct = 0; pctCap = 6;
+  runStartedAt = performance.now();
+  els.progressBar.classList.remove('indeterminate');
+  els.progressBar.style.width = '0%';
+  els.progressNote.hidden = aiReady;
+  els.progressPct.textContent = '';
+  renderStages();
+  els.progressLabel.textContent = STAGES[0].label + '…';
+  clearInterval(pctTimer); clearInterval(elapsedTimer);
+  // Smooth creep toward the current stage cap so it never looks stuck.
+  pctTimer = setInterval(() => {
+    if (shownPct < pctCap) {
+      shownPct = Math.min(pctCap, shownPct + Math.max(0.35, (pctCap - shownPct) * 0.06));
+      els.progressBar.style.width = shownPct.toFixed(1) + '%';
+    }
+  }, 90);
+  const tick = () => {
+    const s = Math.floor((performance.now() - runStartedAt) / 1000);
+    els.elapsed.textContent = s > 0 ? `${s}s` : '';
+  };
+  tick();
+  elapsedTimer = setInterval(tick, 500);
+}
+function finishProgress() {
+  stageIdx = STAGES.length;
+  pctCap = 100; shownPct = 100;
+  els.progressBar.style.width = '100%';
+  renderStages();
+  stopProgressTimers();
+}
+function stopProgressTimers() {
+  clearInterval(pctTimer); clearInterval(elapsedTimer);
+  pctTimer = elapsedTimer = null;
+}
+
+// Real progress events from the library:
+//  fetch:<resource> current/total bytes (model + wasm download)
+//  compute:decode 0/4, compute:inference 1/4, compute:mask 2/4,
+//  compute:encode 3/4 then 4/4
+const downloadState = new Map();
+function onModelProgress(key, current, total) {
+  if (key.startsWith('fetch:')) {
+    downloadState.set(key, { current, total });
+    let done = 0, all = 0;
+    for (const v of downloadState.values()) { done += v.current; all += v.total; }
+    if (all > 0 && done < all) {
+      const pct = Math.round((done / all) * 100);
+      setStage('download', 8 + pct * 0.5); // download occupies 8–58%
+      els.progressPct.textContent =
+        `Downloading AI model (first time only) — ${pct}% · ${fmtBytes(done)} of ${fmtBytes(all)}`;
+    } else {
+      els.progressPct.textContent = '';
+    }
+    return;
+  }
+  els.progressPct.textContent = '';
+  if (key === 'compute:decode') setStage('detect', 64);
+  else if (key === 'compute:inference') setStage('remove', 82);
+  else if (key === 'compute:mask') setStage('refine', 92);
+  else if (key === 'compute:encode') setStage('prepare', current >= total ? 99 : 96);
+}
+
+// ---------- library loading + idle preload ----------
+function buildConfig(quality, freshDownload) {
+  // Identical shape for preload + runs (same memo key = shared session).
+  // After a failure configVersion changes the publicPath query, which
+  // busts the library's memoized (possibly rejected) init promise
+  // without changing where files actually load from.
+  return {
+    model: quality, // 'small' (Fast) | 'medium' (Best)
+    device: 'cpu',
+    publicPath: configVersion ? `${PUBLIC_PATH}?r=${configVersion}` : PUBLIC_PATH,
+    fetchArgs: (freshDownload === undefined ? goodFresh : freshDownload) ? { cache: 'reload' } : {},
+    output: { format: 'image/png', quality: 1 },
+    progress: onModelProgress,
+  };
+}
+async function loadLibrary() {
+  if (lib) return lib;
+  if (!libPromise) {
+    libPromise = import(LIB_URL).then((mod) => {
+      const removeBackground = mod.removeBackground || mod.default;
+      if (typeof removeBackground !== 'function') throw new Error('Background removal library failed to load');
+      lib = { removeBackground, preload: mod.preload };
+      return lib;
+    }).catch((err) => { libPromise = null; throw err; });
+  }
+  return libPromise;
+}
+function setAiStatus(text, ready) {
+  if (!els.aiStatus) return;
+  els.aiStatus.textContent = text;
+  els.aiStatus.classList.toggle('ready', !!ready);
+  els.aiStatus.hidden = false;
+  if (ready) setTimeout(() => { els.aiStatus.hidden = true; }, 3500);
+}
+async function preloadAi() {
+  const conn = navigator.connection;
+  if (conn && (conn.saveData || /2g/.test(conn.effectiveType || ''))) return;
+  try {
+    setAiStatus('Preparing AI…');
+    const { preload } = await loadLibrary();
+    if (typeof preload === 'function') {
+      downloadState.clear();
+      await preload(buildConfig('small'));
+    }
+    aiReady = true;
+    setAiStatus('AI ready — images take seconds', true);
+  } catch (err) {
+    // A failed preload must not poison the first real upload.
+    console.warn('AI preload failed; will retry on upload.', err);
+    configVersion++;
+    if (els.aiStatus) els.aiStatus.hidden = true;
+  }
+}
+if ('requestIdleCallback' in window) requestIdleCallback(() => preloadAi(), { timeout: 4000 });
+else setTimeout(preloadAi, 1500);
 
 // ---------- input handling ----------
 els.browseBtn.addEventListener('click', (e) => { e.stopPropagation(); els.fileInput.click(); });
@@ -84,40 +259,61 @@ els.sampleBtn.addEventListener('click', async () => {
     const res = await fetch('sample.jpg');
     if (!res.ok) throw new Error('sample missing');
     handleFile(new File([await res.blob()], 'sample.jpg', { type: 'image/jpeg' }));
-  } catch { showError('Sample image could not be loaded. Please choose your own image.'); }
+  } catch { showError('Sample image could not be loaded. Please choose your own image.', false); }
 });
+els.retryBtn.addEventListener('click', () => { if (lastFile && !busy) handleFile(lastFile); });
 
 async function handleFile(file) {
   if (busy) return;
   clearError();
   if (!file.type.startsWith('image/')) {
-    showError('That file is not an image. Please choose a JPG, PNG or WebP image.');
+    showError('That file is not an image. Please choose a JPG, PNG or WebP image.', false);
     return;
   }
   if (file.size > MAX_FILE_MB * 1024 * 1024) {
-    showError(`Image is too large (${fmtBytes(file.size)}). Maximum is ${MAX_FILE_MB} MB.`);
+    showError(`Image is too large (${fmtBytes(file.size)}). Maximum is ${MAX_FILE_MB} MB.`, false);
     return;
   }
+  lastFile = file;
   baseName = (file.name || 'image').replace(/\.[^.]+$/, '') || 'image';
   busy = true;
+  releaseResult();
   show('progress');
-  setProgress(null, 'Preparing image…', '');
+  startProgress();
+  const quality = document.querySelector('input[name="quality"]:checked').value;
   try {
-    const prepared = await prepareImage(file);
-    if (originalUrl) URL.revokeObjectURL(originalUrl);
+    const prepared = await prepareImage(file, MAX_SIDE);
     originalUrl = URL.createObjectURL(prepared.blob);
+    setStage(aiReady ? 'detect' : 'download', aiReady ? 62 : 10);
 
-    const removeBackground = await loadLibrary();
-    const quality = document.querySelector('input[name="quality"]:checked').value;
-    setProgress(null, 'Removing background…', '');
-    resultBlob = await removeBackground(prepared.blob, {
-      model: quality, // 'small' (~40MB) or 'medium' (~80MB), cached after first download
-      output: { format: 'image/png', quality: 1, type: 'foreground' },
-      progress: onModelProgress,
-    });
-    if (resultUrl) URL.revokeObjectURL(resultUrl);
+    const { removeBackground } = await loadLibrary();
+    let blob;
+    try {
+      downloadState.clear();
+      blob = await removeBackground(prepared.blob, buildConfig(quality));
+    } catch (firstErr) {
+      // One automatic recovery attempt: fresh init (new memo key),
+      // model re-downloaded bypassing a possibly corrupt HTTP cache,
+      // and a smaller image if memory was the problem.
+      console.warn('First attempt failed, retrying fresh:', firstErr);
+      configVersion++;
+      els.progressPct.textContent = 'Retrying with a fresh AI download…';
+      setStage('download', Math.max(pctCap, 20));
+      const smaller = await prepareImage(file, 2048);
+      downloadState.clear();
+      blob = await removeBackground(smaller.blob, buildConfig(quality, true));
+      goodFresh = true;
+      prepared.blob = smaller.blob;
+      prepared.downscaled = smaller.downscaled;
+      prepared.origW = smaller.origW; prepared.origH = smaller.origH;
+      if (originalUrl) URL.revokeObjectURL(originalUrl);
+      originalUrl = URL.createObjectURL(prepared.blob);
+    }
+    aiReady = true;
+    resultBlob = blob;
     resultUrl = URL.createObjectURL(resultBlob);
     resultImg = await loadImage(resultUrl);
+    finishProgress();
 
     els.beforeImg.src = originalUrl;
     els.afterImg.src = resultUrl;
@@ -127,11 +323,13 @@ async function handleFile(file) {
     selectBg('transparent');
     els.sizeLine.innerHTML =
       `<b>${resultImg.naturalWidth} × ${resultImg.naturalHeight}</b> · transparent PNG · ${fmtBytes(resultBlob.size)}` +
-      (prepared.downscaled ? `<br><small>Scaled down from ${prepared.origW} × ${prepared.origH} (max ${MAX_SIDE}px) to keep your browser fast.</small>` : '');
+      (prepared.downscaled ? `<br><small>Scaled down from ${prepared.origW} × ${prepared.origH} to keep your browser fast.</small>` : '');
     show('result');
     requestAnimationFrame(syncBeforeWidth);
   } catch (err) {
-    console.error(err);
+    console.error('Background removal failed:', err);
+    configVersion++; goodFresh = false; // next manual retry also gets a fresh init
+    stopProgressTimers();
     show('upload');
     showError(friendlyError(err));
   } finally {
@@ -140,29 +338,38 @@ async function handleFile(file) {
 }
 
 function friendlyError(err) {
-  const m = String(err && err.message || err);
-  if (/fetch|network|load/i.test(m)) {
-    return 'Could not download the AI model. Check your internet connection and try again — the model only downloads once.';
+  const m = String((err && err.message) || err || '');
+  if (/Failed to fetch .* with size|Resource .* not found|Resource metadata/i.test(m)) {
+    return 'The AI model download was interrupted, so the saved copy is incomplete. Tap Retry — it will download a fresh copy.';
   }
-  if (/memory|allocation/i.test(m)) {
-    return 'Your browser ran out of memory for this image. Try a smaller image or the Fast quality option.';
+  if (/Failed to create session/i.test(m)) {
+    return 'The AI engine could not start on this device. Tap Retry, or try the Fast quality option.';
   }
-  return 'Something went wrong while removing the background. Please try another image.';
+  if (/memory|allocation|out of memory/i.test(m)) {
+    return 'Your browser ran out of memory for this image. Tap Retry (a smaller copy will be used) or choose a smaller image.';
+  }
+  if (/^TypeError: Failed to fetch|NetworkError|network request failed/i.test(m)) {
+    return 'Network error while downloading the AI model. Check your connection, then tap Retry.';
+  }
+  if (/Could not read that image/i.test(m)) return m;
+  return `Something went wrong (${m.slice(0, 120) || 'unknown error'}). Tap Retry — if it keeps happening, try another image.`;
 }
 
-// Decode + downscale to MAX_SIDE so huge phone photos don't crash the tab.
-async function prepareImage(file) {
+// Decode + downscale so huge phone photos stay fast and don't OOM the tab.
+async function prepareImage(file, maxSide) {
   const url = URL.createObjectURL(file);
   try {
     const img = await loadImage(url);
     const { naturalWidth: w, naturalHeight: h } = img;
-    if (Math.max(w, h) <= MAX_SIDE) return { blob: file, downscaled: false, origW: w, origH: h };
-    const scale = MAX_SIDE / Math.max(w, h);
+    if (Math.max(w, h) <= maxSide) return { blob: file, downscaled: false, origW: w, origH: h };
+    const scale = maxSide / Math.max(w, h);
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(w * scale);
     canvas.height = Math.round(h * scale);
     canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+    const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.92));
+    canvas.width = 0; canvas.height = 0; // release backing store
+    if (!blob) throw new Error('Could not read that image. It may be corrupted or an unsupported format.');
     return { blob, downscaled: true, origW: w, origH: h };
   } finally {
     URL.revokeObjectURL(url);
@@ -176,43 +383,6 @@ function loadImage(src) {
     img.onerror = () => reject(new Error('Could not read that image. It may be corrupted or an unsupported format.'));
     img.src = src;
   });
-}
-
-// ---------- library + model progress ----------
-async function loadLibrary() {
-  if (removeBackgroundFn) return removeBackgroundFn;
-  setProgress(null, 'Loading AI engine…', '');
-  const mod = await import(LIB_URL);
-  const fn = mod.default || mod.removeBackground || (mod.default && mod.default.removeBackground);
-  if (typeof fn !== 'function') throw new Error('Background removal library failed to load');
-  removeBackgroundFn = fn;
-  return fn;
-}
-
-const downloadState = new Map(); // key -> {current,total}
-function onModelProgress(key, current, total) {
-  downloadState.set(key, { current, total });
-  let done = 0, all = 0;
-  for (const v of downloadState.values()) { done += v.current; all += v.total; }
-  if (all > 0 && done < all) {
-    const pct = Math.round((done / all) * 100);
-    setProgress(pct, 'Downloading AI model (first time only)…',
-      `${pct}% · ${fmtBytes(done)} of ${fmtBytes(all)} — after this, images take seconds`);
-  } else {
-    setProgress(null, 'Removing background…', 'AI is working on your device…');
-  }
-}
-function setProgress(pct, label, note) {
-  els.progressLabel.textContent = label;
-  els.progressPct.textContent = note || '';
-  els.progressNote.hidden = !/Downloading|Loading/.test(label);
-  if (pct === null) {
-    els.progressBar.classList.add('indeterminate');
-    els.progressBar.style.width = '';
-  } else {
-    els.progressBar.classList.remove('indeterminate');
-    els.progressBar.style.width = pct + '%';
-  }
 }
 
 // ---------- before/after slider ----------
@@ -242,7 +412,6 @@ function selectBg(value) {
   chosenBg = value;
   els.bgOptions.querySelectorAll('.swatch[data-bg]').forEach((s) =>
     s.classList.toggle('selected', s.dataset.bg === value));
-  // Live preview behind the cutout
   els.afterImg.classList.toggle('checker', value === 'transparent');
   if (value === 'transparent') els.afterImg.style.background = '';
   else if (value.startsWith('gradient:')) {
@@ -257,14 +426,13 @@ els.bgOptions.addEventListener('click', (e) => {
 els.customColor.addEventListener('input', () => selectBg(els.customColor.value));
 
 async function compositeBlob(format) {
-  // Transparent PNG with no background chosen = the model output as-is.
   if (format === 'image/png' && chosenBg === 'transparent') return resultBlob;
   const canvas = document.createElement('canvas');
   canvas.width = resultImg.naturalWidth;
   canvas.height = resultImg.naturalHeight;
   const ctx = canvas.getContext('2d');
   if (chosenBg === 'transparent') {
-    ctx.fillStyle = '#ffffff'; // JPG has no transparency
+    ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   } else if (chosenBg.startsWith('gradient:')) {
     const colors = GRADIENTS[chosenBg.slice(9)];
@@ -277,7 +445,9 @@ async function compositeBlob(format) {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
   ctx.drawImage(resultImg, 0, 0);
-  return new Promise((r) => canvas.toBlob(r, format, 0.92));
+  const blob = await new Promise((r) => canvas.toBlob(r, format, 0.92));
+  canvas.width = 0; canvas.height = 0;
+  return blob;
 }
 
 async function download(format, ext) {
@@ -292,12 +462,16 @@ async function download(format, ext) {
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   } catch (err) {
     console.error(err);
-    showError('Download failed. Please try again.');
+    showError('Download failed. Please try again.', false);
   }
 }
 els.dlPng.addEventListener('click', () => download('image/png', 'png'));
 els.dlJpg.addEventListener('click', () => download('image/jpeg', 'jpg'));
-els.againBtn.addEventListener('click', () => { clearError(); show('upload'); });
+els.againBtn.addEventListener('click', () => {
+  clearError();
+  releaseResult();
+  show('upload');
+});
 
 // ---------- hero demo before/after slider ----------
 (function demoSlider() {
@@ -324,7 +498,6 @@ els.againBtn.addEventListener('click', () => { clearError(); show('upload'); });
   box.addEventListener('pointermove', (e) => { if (down) fromEvent(e); });
   ['pointerup', 'pointercancel'].forEach((ev) =>
     box.addEventListener(ev, () => { down = false; }));
-  // Gentle intro sweep so visitors instantly see the effect (stops on touch).
   if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     const t0 = performance.now();
     const tick = (t) => {

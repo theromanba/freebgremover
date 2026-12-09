@@ -241,3 +241,39 @@ footer{border-top:1px solid var(--line);background:rgba(251,251,253,.6)}
   .footer-inner{justify-content:center;text-align:center}
   .footer-links{justify-content:center}
 }
+
+/* Staged progress + AI status + retry (speed/repeat-use fix) */
+.nav-cta{white-space:nowrap}
+.ai-status{margin-top:12px;text-align:center;font-size:.84rem;font-weight:600;color:var(--muted)}
+.ai-status::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;
+  background:#f5a623;margin-right:8px;animation:pulse 1.2s ease-in-out infinite;vertical-align:1px}
+.ai-status.ready{color:#1a7f37}
+.ai-status.ready::before{background:#30d158;animation:none}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.8)}}
+.elapsed{color:var(--faint);font-size:.9rem;font-weight:600;font-variant-numeric:tabular-nums;min-width:2.2em}
+.progress-bar{position:relative;overflow:hidden}
+.progress-bar::after{content:"";position:absolute;inset:0;
+  background:linear-gradient(100deg,transparent 20%,rgba(255,255,255,.55) 50%,transparent 80%);
+  animation:shimmer 1.4s linear infinite}
+@keyframes shimmer{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+.stage-list{list-style:none;margin:22px auto 4px;max-width:320px;display:grid;gap:11px;text-align:left}
+.stage{display:flex;align-items:center;gap:12px;color:var(--faint);
+  font-size:.95rem;font-weight:600;transition:color .3s}
+.stage-mark{width:24px;height:24px;flex:none;border-radius:50%;display:grid;place-items:center;
+  background:#eef2f7;color:#fff;transition:background .3s,transform .3s var(--ease)}
+.stage-mark svg{width:13px;height:13px}
+.stage-dot{width:7px;height:7px;border-radius:50%;background:#c7c7cc}
+.stage.active{color:var(--ink)}
+.stage.active .stage-mark{background:var(--grad);transform:scale(1.12);
+  box-shadow:0 6px 16px rgba(0,113,227,.35)}
+.stage.active .stage-dot{background:#fff;animation:pulse 1s ease-in-out infinite}
+.stage.done{color:var(--muted)}
+.stage.done .stage-mark{background:#30d158}
+.error{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.btn-retry{padding:10px 26px;font-size:.95rem;flex:none}
+@media (max-width:560px){
+  .nav-inner{padding:0 16px;gap:10px}
+  .logo{font-size:.98rem;gap:8px}
+  .logo-mark{width:28px;height:28px}
+  .nav-cta{padding:7px 13px;font-size:.85rem}
+}
