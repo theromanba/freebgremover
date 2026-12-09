@@ -7,7 +7,7 @@ const BRAND = 'FreeBgRemover';
 // Model assets served from jsDelivr CDN (GitHub repo theromanba/freebgremover,
 // model/ folder): free unlimited bandwidth, so 10k users cost zero egress.
 // Render free tier only has 5GB/mo — model must NOT be served from Render.
-const MODEL_BASE = 'https://cdn.jsdelivr.net/gh/theromanba/freebgremover@f15279f5b0e332273857b7ab9e01cf84cff6acea/model/';
+const MODEL_BASE = 'https://rawcdn.githack.com/theromanba/freebgremover/f15279f5b0e332273857b7ab9e01cf84cff6acea/model/';
 const LIB_URL = MODEL_BASE + 'lib.mjs';
 const PUBLIC_PATH = MODEL_BASE;
 const MAX_SIDE = 2048;          // cap longest side: model runs at 1024 internally;
