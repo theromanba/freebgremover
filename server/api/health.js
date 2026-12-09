@@ -1,0 +1,1 @@
+module.exports = (req, res) => { res.setHeader('Access-Control-Allow-Origin','*'); res.setHeader('Content-Type','application/json'); res.end(JSON.stringify({ok:true,model:'u2netp',platform:'vercel'})); };
