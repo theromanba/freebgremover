@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FreeBgRemover — Free AI Background Remover Online | Transparent PNG</title>
+<meta name="description" content="Remove image backgrounds free with AI, right in your browser. No upload, no sign-up, no watermark. Download transparent PNG or add a new background color instantly.">
+<meta name="keywords" content="background remover, remove background, transparent png, ai background remover, free background remover, cut out image">
+<link rel="canonical" href="https://freebgremover.example.com/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="FreeBgRemover — Free AI Background Remover">
+<meta property="og:description" content="Remove backgrounds in seconds, 100% in your browser. Your photos never leave your device. Free, no sign-up, no watermark.">
+<meta property="og:url" content="https://freebgremover.example.com/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%237c3aed'/%3E%3Cstop offset='1' stop-color='%232563eb'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='100' height='100' rx='22' fill='url(%23g)'/%3E%3Ccircle cx='50' cy='38' r='17' fill='white'/%3E%3Cpath d='M18 86c6-20 18-29 32-29s26 9 32 29z' fill='white'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebApplication","name":"FreeBgRemover","applicationCategory":"MultimediaApplication","operatingSystem":"Any","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"description":"Free AI background remover that runs 100% in your browser. No upload, no sign-up, no watermark."}
+</script>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[
+{"@type":"Question","name":"Is this background remover really free?","acceptedAnswer":{"@type":"Answer","text":"Yes. It is completely free with no sign-up, no watermark and no limit, because the AI runs on your own device instead of a paid server."}},
+{"@type":"Question","name":"Are my photos uploaded to a server?","acceptedAnswer":{"@type":"Answer","text":"No. Your image is processed entirely inside your browser and never leaves your device."}},
+{"@type":"Question","name":"Why does the first image take longer?","acceptedAnswer":{"@type":"Answer","text":"The first time, your browser downloads the AI model (about 50 MB). After that it is cached, so every next image is processed in seconds, even offline."}},
+{"@type":"Question","name":"What formats can I download?","acceptedAnswer":{"@type":"Answer","text":"Transparent PNG, PNG with a new background color or gradient, or JPG."}}
+]}
+</script>
+</head>
+<body>
+<header class="nav">
+  <a class="logo" href="./"><span class="logo-mark" aria-hidden="true">✂</span><span data-brand>FreeBgRemover</span></a>
+  <nav><a href="#how">How it works</a><a href="#faq">FAQ</a><a href="about.html">About</a></nav>
+</header>
+<main>
+  <section class="hero">
+    <h1>Remove image backgrounds<br><span class="grad">free, in seconds</span></h1>
+    <p class="sub">AI background remover that runs 100% in your browser — your photos never leave your device. No sign-up, no watermark, no limits.</p>
+  </section>
+
+  <!-- Ad slot placeholder (Adsterra later). Keep hidden until ads are added. -->
+  <div class="ad-slot" hidden aria-hidden="true"><!-- ad code goes here --></div>
+
+  <section class="card" id="toolCard">
+    <!-- Step 1: upload -->
+    <div id="uploadStep">
+      <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="Upload an image">
+        <div class="dz-icon" aria-hidden="true">🖼</div>
+        <p class="dz-title">Drop your image here</p>
+        <p class="dz-sub">or paste from clipboard (Ctrl+V)</p>
+        <button class="btn btn-primary" id="browseBtn" type="button">Choose Image</button>
+        <p class="dz-note">JPG, PNG, WebP · processed on your device · nothing is uploaded</p>
+      </div>
+      <input type="file" id="fileInput" accept="image/*" hidden>
+      <p class="sample-row">No image handy? <button class="link-btn" id="sampleBtn" type="button">Try a sample image</button></p>
+      <div class="quality-row" role="radiogroup" aria-label="Quality">
+        <span>Quality:</span>
+        <label><input type="radio" name="quality" value="small" checked> Fast <small>(~50 MB first download, first time only)</small></label>
+        <label><input type="radio" name="quality" value="medium"> Best <small>(~95 MB first download, first time only)</small></label>
+      </div>
+    </div>
+
+    <!-- Step 2: progress -->
+    <div id="progressStep" hidden>
+      <p class="progress-label" id="progressLabel">Removing background…</p>
+      <div class="progress-track"><div class="progress-bar indeterminate" id="progressBar"></div></div>
+      <p class="progress-pct" id="progressPct"></p>
+      <p class="dz-note center" id="progressNote">First time only: downloading the AI model to your browser. After this, every image takes seconds.</p>
+    </div>
+
+    <!-- Step 3: result -->
+    <div id="resultStep" hidden>
+      <h2 class="result-title">Background removed ✓</h2>
+      <p class="size-line" id="sizeLine"></p>
+      <div class="compare" id="compare">
+        <img id="afterImg" class="compare-after checker" alt="Image with background removed">
+        <div class="compare-before-wrap" id="beforeWrap"><img id="beforeImg" class="compare-before" alt="Original image"></div>
+        <div class="compare-handle" id="compareHandle" aria-hidden="true"><span>⇔</span></div>
+        <span class="compare-tag tag-before">Before</span>
+        <span class="compare-tag tag-after">After</span>
+      </div>
+      <p class="dz-note center">Drag the slider to compare</p>
+
+      <h3 class="opt-title">Background</h3>
+      <div class="bg-options" id="bgOptions">
+        <button type="button" class="swatch selected checker" data-bg="transparent" title="Transparent" aria-label="Transparent background"></button>
+        <button type="button" class="swatch" data-bg="#ffffff" style="background:#ffffff" title="White" aria-label="White background"></button>
+        <button type="button" class="swatch" data-bg="#000000" style="background:#000000" title="Black" aria-label="Black background"></button>
+        <button type="button" class="swatch" data-bg="gradient:violet" style="background:linear-gradient(135deg,#7c3aed,#2563eb)" title="Violet gradient" aria-label="Violet gradient background"></button>
+        <button type="button" class="swatch" data-bg="gradient:sunset" style="background:linear-gradient(135deg,#f59e0b,#ef4444,#ec4899)" title="Sunset gradient" aria-label="Sunset gradient background"></button>
+        <button type="button" class="swatch" data-bg="gradient:ocean" style="background:linear-gradient(135deg,#06b6d4,#2563eb)" title="Ocean gradient" aria-label="Ocean gradient background"></button>
+        <label class="swatch swatch-custom" title="Custom color" aria-label="Custom background color">
+          <input type="color" id="customColor" value="#22c55e"><span>＋</span>
+        </label>
+      </div>
+
+      <div class="download-row">
+        <button class="btn btn-primary btn-download" id="downloadPngBtn" type="button">Download PNG</button>
+        <button class="btn btn-ghost btn-download" id="downloadJpgBtn" type="button">Download JPG</button>
+      </div>
+      <button class="link-btn" id="againBtn" type="button">Remove background from another image</button>
+    </div>
+
+    <p class="error" id="errorBox" hidden></p>
+  </section>
+
+  <section class="features">
+    <div class="feature"><h3>🔒 100% private</h3><p>Your photo is processed on your own device. Nothing is uploaded, stored, or seen by anyone.</p></div>
+    <div class="feature"><h3>♾️ Free, no limits</h3><p>No sign-up, no watermark, no credits. Remove backgrounds from as many images as you want.</p></div>
+    <div class="feature"><h3>⚡ Fast after first use</h3><p>The AI model downloads once (~50 MB) and is cached. Every image after that takes seconds.</p></div>
+  </section>
+
+  <section id="how" class="info">
+    <h2>How it works</h2>
+    <ol>
+      <li><b>Choose an image</b> — drag &amp; drop, browse, or paste from your clipboard.</li>
+      <li><b>AI removes the background</b> — right inside your browser, using an on-device neural network.</li>
+      <li><b>Pick a background</b> — keep it transparent, or add white, black, a color, or a gradient.</li>
+      <li><b>Download</b> — full-quality PNG or JPG, ready for products, profiles, and designs.</li>
+    </ol>
+  </section>
+
+  <section id="faq" class="info">
+    <h2>Frequently asked questions</h2>
+    <details><summary>Is this background remover really free?</summary><p>Yes — completely free, no sign-up, no watermark and no limit. Because the AI runs on your device, there is no server cost to pass on to you.</p></details>
+    <details><summary>Are my photos uploaded anywhere?</summary><p>No. Processing happens entirely in your browser. Your image never leaves your device.</p></details>
+    <details><summary>Why does the first image take longer?</summary><p>The first time, your browser downloads the AI model (about 50 MB for Fast, 95 MB for Best). It is then cached, so every next image is processed in seconds.</p></details>
+    <details><summary>What can I download?</summary><p>Transparent PNG, PNG with a new background color or gradient, or JPG — at the original image size.</p></details>
+    <details><summary>Which images work best?</summary><p>Photos with a clear subject — people, products, animals, cars. Very large images are automatically scaled to a maximum of 4096 px on the longest side so your browser stays fast.</p></details>
+  </section>
+</main>
+<footer>
+  <p><span data-brand>FreeBgRemover</span> — free AI background remover, 100% in your browser.</p>
+  <nav><a href="about.html">About</a> · <a href="contact.html">Contact</a> · <a href="privacy.html">Privacy</a> · <a href="terms.html">Terms</a></nav>
+</footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>
