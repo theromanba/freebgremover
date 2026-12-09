@@ -1,0 +1,17 @@
+{
+  "dependencies": {
+    "onnxruntime-node": "^1.17.3",
+    "sharp": "^0.34.0"
+  },
+  "description": "Server-side background remover API (u2netp) for FreeBgRemover",
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "server.js",
+  "name": "freebgremover-api",
+  "private": true,
+  "scripts": {
+    "start": "node --max-old-space-size=256 server.js"
+  },
+  "version": "1.0.0"
+}
