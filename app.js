@@ -4,24 +4,43 @@
 const BRAND = 'FreeBgRemover';
 // ============================================================
 
-const LIB_URL = 'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm';
-const PUBLIC_PATH = 'https://staticimgly.com/@imgly/background-removal-data/1.7.0/dist/';
-const MAX_SIDE = 2560;          // cap longest side: fast + safe memory on phones
+// Model assets served from jsDelivr CDN (GitHub repo theromanba/freebgremover,
+// model/ folder): free unlimited bandwidth, so 10k users cost zero egress.
+// Render free tier only has 5GB/mo — model must NOT be served from Render.
+const MODEL_BASE = 'https://cdn.jsdelivr.net/gh/theromanba/freebgremover@main/model/';
+const LIB_URL = MODEL_BASE + 'lib.mjs';
+const PUBLIC_PATH = MODEL_BASE;
+const MAX_SIDE = 2048;          // cap longest side: model runs at 1024 internally;
+                                // 2048 keeps output sharp and encode fast (5-10s target)
 const MAX_FILE_MB = 30;
+const MAX_PIXELS = 50 * 1000 * 1000; // reject >~50MP before decode blowup
+// Known first-download totals (model + runtime) for honest, monotonic %.
+const DOWNLOAD_BYTES = { small: Math.round(56.7 * 1024 * 1024), medium: Math.round(100.5 * 1024 * 1024) };
+const QUALITY_LABEL = { small: 'Fast', medium: 'Best' };
+const QUALITY_SIZE = { small: '≈57 MB', medium: '≈100 MB' };
 
 const $ = (id) => document.getElementById(id);
 const els = {
-  upload: $('uploadStep'), progress: $('progressStep'), result: $('resultStep'),
+  upload: $('uploadStep'), preview: $('previewStep'), progress: $('progressStep'), result: $('resultStep'),
+  previewImg: $('previewImg'), previewMeta: $('previewMeta'),
+  removeBtn: $('removeBtn'), changeBtn: $('changeBtn'),
   dropzone: $('dropzone'), fileInput: $('fileInput'), browseBtn: $('browseBtn'),
   sampleBtn: $('sampleBtn'), progressLabel: $('progressLabel'),
+  progressTrack: $('progressTrack'),
   progressBar: $('progressBar'), progressPct: $('progressPct'), progressNote: $('progressNote'),
   stageList: $('stageList'), elapsed: $('elapsed'),
-  aiStatus: $('aiStatus'),
+  aiStatus: $('aiStatus'), aiStatusPreview: $('aiStatusPreview'),
   sizeLine: $('sizeLine'), compare: $('compare'), beforeWrap: $('beforeWrap'),
   beforeImg: $('beforeImg'), afterImg: $('afterImg'), handle: $('compareHandle'),
-  bgOptions: $('bgOptions'), customColor: $('customColor'),
+  bgOptions: $('bgOptions'), customColor: $('customColor'), customColorWrap: $('customColorWrap'),
+  blurRow: $('blurRow'), blurRange: $('blurRange'), blurVal: $('blurVal'),
+  bgImageInput: $('bgImageInput'), bgImageWrap: $('bgImageWrap'),
+  shadowToggle: $('shadowToggle'),
+  resizeOptions: $('resizeOptions'), resizeNote: $('resizeNote'),
   dlPng: $('downloadPngBtn'), dlJpg: $('downloadJpgBtn'), againBtn: $('againBtn'),
+  rerunBtn: $('rerunBtn'),
   error: $('errorBox'), errorText: $('errorText'), retryBtn: $('retryBtn'),
+  dropOverlay: $('dropOverlay'),
 };
 
 document.querySelectorAll('[data-brand]').forEach((el) => { el.textContent = BRAND; });
@@ -30,13 +49,22 @@ document.title = document.title.replaceAll('FreeBgRemover', BRAND);
 let lib = null;                 // { removeBackground, preload }
 let libPromise = null;
 let originalUrl = null;
+let originalImg = null;         // loaded original (for blur background)
 let resultBlob = null;
 let resultUrl = null;
 let resultImg = null;
 let baseName = 'image';
-let chosenBg = 'transparent';
+let chosenBg = 'transparent';   // transparent | #hex | gradient:x | blur | custom-image
 let busy = false;
+let downloading = false;
 let lastFile = null;            // kept so Retry can re-run without re-picking
+let pending = null;             // {file, sourceBlob, decoded, isHeic} waiting for Remove tap
+let previewUrl = null;
+let decodeAttempt = 0;          // Retry rotates decode path
+let currentStep = 'upload';
+let fileGen = 0;                // generation token: stale handleFile runs abort
+let quality = 'small';          // synced across upload + preview segmented controls
+let lastRunQuality = 'small';
 // IMPORTANT (root-cause fix): @imgly/background-removal memoizes its
 // model/session init by JSON.stringify(config) — including REJECTED
 // promises. One interrupted model download therefore poisoned every
@@ -45,17 +73,53 @@ let lastFile = null;            // kept so Retry can re-run without re-picking
 // configVersion after any failure so the next attempt gets a fresh
 // init (and, on retry, a cache-bypassing model download).
 let configVersion = 0;
-let aiReady = false;
-let goodFresh = false; // reuse the config that last succeeded (session reuse)
+let aiReadyFast = false;
+let aiReadyBest = false;
+let goodFresh = false;          // one cache-bypassing attempt after a failure;
+                                // reset after that fresh attempt succeeds
+let usedFreshThisRun = false;
+let progressQuality = 'small';  // quality whose download progress is reporting
+let shadowOn = false;
+let blurIntensity = 18;
+let bgImage = null;             // custom background image element
+let bgImageUrl = null;
+let resizePreset = 'original';
+let trimmedCache = null;        // {canvas} subject trimmed to alpha bbox
+let previewCompositeUrl = null;
+let previewGen = 0;
+let resultMeta = null;          // {downscaled, srcW, srcH} for sizeLine
 
-const GRADIENTS = {
-  violet: ['#7c3aed', '#2563eb'],
-  sunset: ['#f59e0b', '#ef4444', '#ec4899'],
-  ocean: ['#06b6d4', '#2563eb'],
+const RESIZE_PRESETS = {
+  original: null,
+  square: { w: 1080, h: 1080, pad: 0.08, label: 'Square 1080 × 1080' },
+  instagram: { w: 1080, h: 1350, pad: 0.08, label: 'Instagram 1080 × 1350' },
+  story: { w: 1080, h: 1920, pad: 0.08, label: 'Story 1080 × 1920' },
+  profile: { w: 512, h: 512, pad: 0.15, label: 'Profile 512 × 512 (circle-safe)' },
 };
 
+// Must match the CSS swatches in index.html exactly.
+const GRADIENTS = {
+  violet: ['#7c3aed', '#0071e3'],
+  sunset: ['#f59e0b', '#ef4444', '#ec4899'],
+  ocean: ['#06b6d4', '#0071e3'],
+};
+
+function aiReadyFor(q) { return q === 'medium' ? aiReadyBest : aiReadyFast; }
+function markAiReady(q) { if (q === 'medium') aiReadyBest = true; else aiReadyFast = true; }
+function getQuality() { return quality; }
+function setQuality(q, preloadIfPending = true) {
+  quality = q === 'medium' ? 'medium' : 'small';
+  document.querySelectorAll('input[name="quality"], input[name="qualityPreview"]')
+    .forEach((r) => { r.checked = r.value === quality; });
+  if (preloadIfPending && pending && !busy) preloadAi(quality);
+}
+document.querySelectorAll('input[name="quality"], input[name="qualityPreview"]')
+  .forEach((r) => r.addEventListener('change', () => { if (r.checked) setQuality(r.value); }));
+
 function show(step) {
+  currentStep = step;
   els.upload.hidden = step !== 'upload';
+  els.preview.hidden = step !== 'preview';
   els.progress.hidden = step !== 'progress';
   els.result.hidden = step !== 'result';
 }
@@ -70,62 +134,122 @@ function fmtBytes(n) {
   if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
   return (n / 1024 / 1024).toFixed(2) + ' MB';
 }
+function sanitizeName(name) {
+  const clean = String(name || 'image').replace(/\.[^.]+$/, '')
+    .replace(/[^\w\- ]+/g, '-').replace(/\s+/g, '-').replace(/-+/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '').slice(0, 60);
+  return clean || 'image';
+}
+function zeroCanvas(c) { if (c) { c.width = 0; c.height = 0; } }
+// N1 memory: blur source / custom bg are capped canvases (<=2048), never
+// full-res decoded images (a 50MP original would pin ~200MB).
+function cappedCanvas(source, w, h, maxSide = MAX_SIDE) {
+  const scale = Math.min(1, maxSide / Math.max(w, h));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w * scale));
+  canvas.height = Math.max(1, Math.round(h * scale));
+  canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
 function releaseResult() {
   if (originalUrl) { URL.revokeObjectURL(originalUrl); originalUrl = null; }
   if (resultUrl) { URL.revokeObjectURL(resultUrl); resultUrl = null; }
+  if (previewCompositeUrl) { URL.revokeObjectURL(previewCompositeUrl); previewCompositeUrl = null; }
+  previewGen++;
   resultBlob = null;
   resultImg = null;
+  resultMeta = null;
+  if (originalImg && originalImg.tagName === 'CANVAS') zeroCanvas(originalImg);
+  originalImg = null;
+  if (trimmedCache) { zeroCanvas(trimmedCache.canvas); trimmedCache = null; }
   els.beforeImg.removeAttribute('src');
   els.afterImg.removeAttribute('src');
 }
 
-// ---------- staged progress UX ----------
-const STAGES = [
-  { id: 'read', label: 'Reading image' },
-  { id: 'download', label: 'Downloading AI model' },
-  { id: 'detect', label: 'Detecting subject' },
-  { id: 'remove', label: 'Removing background' },
-  { id: 'refine', label: 'Refining edges' },
-  { id: 'prepare', label: 'Preparing download' },
-];
-let stageIdx = 0;
+// ---------- staged progress UX (honest: a stage only appears if it runs) ----------
+const STAGE_ORDER = ['read', 'enhance', 'download', 'detect', 'remove', 'refine', 'prepare'];
+const STAGE_LABELS = {
+  read: 'Reading image', enhance: 'Enhancing image', download: 'Downloading AI model',
+  detect: 'Detecting subject', remove: 'Removing background',
+  refine: 'Refining edges', prepare: 'Preparing download',
+};
+let activeStages = new Set();
+let completedStages = new Set();
+let currentStageId = null;
+let stickyNote = '';            // rescue/retry note progress events must not wipe
+let stickyClearOnInference = false;
+function setStickyNote(text, clearOnInference = false) {
+  stickyNote = text;
+  stickyClearOnInference = clearOnInference;
+  els.progressPct.textContent = text;
+}
+let progressDone = false;
 let shownPct = 0;
 let pctCap = 0;
 let pctTimer = null;
 let elapsedTimer = null;
 let runStartedAt = 0;
 
+function stageListNow() { return STAGE_ORDER.filter((id) => activeStages.has(id)); }
 function renderStages() {
-  els.stageList.innerHTML = STAGES.map((s, i) => {
-    const cls = i < stageIdx ? 'done' : i === stageIdx ? 'active' : '';
-    const mark = i < stageIdx
+  // Status comes from explicit sets, never list position: a download stage
+  // inserted late (cache evicted / retry) sits in STAGE_ORDER position but
+  // must render active while it runs, not done because later stages ran.
+  const list = stageListNow();
+  els.stageList.innerHTML = list.map((id) => {
+    const done = progressDone || (completedStages.has(id) && id !== currentStageId);
+    const cls = done ? 'done' : id === currentStageId ? 'active' : '';
+    const mark = done
       ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 13 4 4L19 7"/></svg>'
       : '<span class="stage-dot"></span>';
-    return `<li class="stage ${cls}"><span class="stage-mark">${mark}</span>${s.label}</li>`;
+    return `<li class="stage ${cls}"><span class="stage-mark">${mark}</span>${STAGE_LABELS[id]}</li>`;
   }).join('');
 }
+function addStage(id) {
+  if (!activeStages.has(id)) { activeStages.add(id); renderStages(); }
+}
 function setStage(id, cap) {
-  const i = STAGES.findIndex((s) => s.id === id);
-  if (i > stageIdx) stageIdx = i;
+  addStage(id);
+  // Move forward only — except 'download', which may legitimately start
+  // late (evicted cache / fresh retry) after detect/remove already ran.
+  const forward = !currentStageId ||
+    STAGE_ORDER.indexOf(id) >= STAGE_ORDER.indexOf(currentStageId) || id === 'download';
+  if (forward && id !== currentStageId) {
+    if (currentStageId) completedStages.add(currentStageId);
+    completedStages.delete(id);
+    currentStageId = id;
+    els.progressLabel.textContent = STAGE_LABELS[id] + '…';
+  }
   if (cap !== undefined) pctCap = Math.max(pctCap, cap);
-  els.progressLabel.textContent = STAGES[stageIdx].label + '…';
   renderStages();
 }
-function startProgress() {
-  stageIdx = 0; shownPct = 0; pctCap = 6;
+function setBar(pct) {
+  els.progressBar.style.width = pct.toFixed(1) + '%';
+  els.progressTrack.setAttribute('aria-valuenow', String(Math.round(pct)));
+}
+function startProgress(q) {
+  activeStages = new Set(['read', 'detect', 'remove', 'refine', 'prepare']);
+  completedStages = new Set();
+  currentStageId = 'read';
+  stickyNote = ''; stickyClearOnInference = false;
+  progressDone = false;
+  shownPct = 0; pctCap = 6;
   runStartedAt = performance.now();
   els.progressBar.classList.remove('indeterminate');
-  els.progressBar.style.width = '0%';
-  els.progressNote.hidden = aiReady;
+  setBar(0);
+  const ready = aiReadyFor(q);
+  els.progressNote.hidden = ready;
+  els.progressNote.textContent =
+    `First time only: the ${QUALITY_LABEL[q]} AI model (${QUALITY_SIZE[q]}) downloads to your browser, then works offline.`;
   els.progressPct.textContent = '';
   renderStages();
-  els.progressLabel.textContent = STAGES[0].label + '…';
+  els.progressLabel.textContent = STAGE_LABELS.read + '…';
   clearInterval(pctTimer); clearInterval(elapsedTimer);
   // Smooth creep toward the current stage cap so it never looks stuck.
   pctTimer = setInterval(() => {
     if (shownPct < pctCap) {
       shownPct = Math.min(pctCap, shownPct + Math.max(0.35, (pctCap - shownPct) * 0.06));
-      els.progressBar.style.width = shownPct.toFixed(1) + '%';
+      setBar(shownPct);
     }
   }, 90);
   const tick = () => {
@@ -136,9 +260,9 @@ function startProgress() {
   elapsedTimer = setInterval(tick, 500);
 }
 function finishProgress() {
-  stageIdx = STAGES.length;
+  progressDone = true;
   pctCap = 100; shownPct = 100;
-  els.progressBar.style.width = '100%';
+  setBar(100);
   renderStages();
   stopProgressTimers();
 }
@@ -152,39 +276,64 @@ function stopProgressTimers() {
 //  compute:decode 0/4, compute:inference 1/4, compute:mask 2/4,
 //  compute:encode 3/4 then 4/4
 const downloadState = new Map();
+let dlShownPct = 0; // monotonic within one download session
+function resetDownload(q) {
+  downloadState.clear();
+  dlShownPct = 0;
+  progressQuality = q;
+}
 function onModelProgress(key, current, total) {
   if (key.startsWith('fetch:')) {
     downloadState.set(key, { current, total });
     let done = 0, all = 0;
     for (const v of downloadState.values()) { done += v.current; all += v.total; }
-    if (all > 0 && done < all) {
-      const pct = Math.round((done / all) * 100);
-      setStage('download', 8 + pct * 0.5); // download occupies 8–58%
-      els.progressPct.textContent =
-        `Downloading AI model (first time only) — ${pct}% · ${fmtBytes(done)} of ${fmtBytes(all)}`;
-    } else {
-      els.progressPct.textContent = '';
+    // Denominator: known full total for this quality (resources report
+    // one by one, so the raw sum undercounts early and % would jump).
+    const denom = Math.max(DOWNLOAD_BYTES[progressQuality] || 0, all);
+    if (denom > 0 && done < denom) {
+      const pct = Math.min(99, Math.floor((done / denom) * 100));
+      dlShownPct = Math.max(dlShownPct, pct); // never goes backwards
+      const label = QUALITY_LABEL[progressQuality];
+      if (!busy) {
+        setAiStatus(`Preparing ${label} AI… ${dlShownPct}% · ${fmtBytes(done)} of ${fmtBytes(denom)}`);
+      } else {
+        if (els.progressNote.hidden) {
+          // Cache was evicted: be honest that a download is happening.
+          els.progressNote.hidden = false;
+          els.progressNote.textContent =
+            `The ${label} AI model (${QUALITY_SIZE[progressQuality]}) is downloading to your browser, then works offline.`;
+        }
+        setStage('download', 8 + dlShownPct * 0.5); // download occupies 8–58%
+        els.progressPct.textContent =
+          `Downloading ${label} AI model (first time only) — ${dlShownPct}% · ${fmtBytes(done)} of ${fmtBytes(denom)}`;
+      }
     }
     return;
   }
-  els.progressPct.textContent = '';
+  if (!busy) return;
+  if (key === 'compute:inference' && stickyClearOnInference) {
+    stickyNote = ''; stickyClearOnInference = false;
+  }
+  els.progressPct.textContent = stickyNote; // rescue note survives progress events
   if (key === 'compute:decode') setStage('detect', 64);
   else if (key === 'compute:inference') setStage('remove', 82);
   else if (key === 'compute:mask') setStage('refine', 92);
   else if (key === 'compute:encode') setStage('prepare', current >= total ? 99 : 96);
 }
 
-// ---------- library loading + idle preload ----------
-function buildConfig(quality, freshDownload) {
+// ---------- library loading + intent-only preload ----------
+function buildConfig(q, freshDownload) {
   // Identical shape for preload + runs (same memo key = shared session).
   // After a failure configVersion changes the publicPath query, which
   // busts the library's memoized (possibly rejected) init promise
   // without changing where files actually load from.
+  const fresh = freshDownload === undefined ? goodFresh : freshDownload;
+  if (fresh) usedFreshThisRun = true;
   return {
-    model: quality, // 'small' (Fast) | 'medium' (Best)
+    model: q, // 'small' (Fast) | 'medium' (Best)
     device: 'cpu',
     publicPath: configVersion ? `${PUBLIC_PATH}?r=${configVersion}` : PUBLIC_PATH,
-    fetchArgs: (freshDownload === undefined ? goodFresh : freshDownload) ? { cache: 'reload' } : {},
+    fetchArgs: fresh ? { cache: 'reload' } : {},
     output: { format: 'image/png', quality: 1 },
     progress: onModelProgress,
   };
@@ -201,39 +350,92 @@ async function loadLibrary() {
   }
   return libPromise;
 }
+let aiStatusTimer = null;
 function setAiStatus(text, ready) {
-  if (!els.aiStatus) return;
-  els.aiStatus.textContent = text;
-  els.aiStatus.classList.toggle('ready', !!ready);
-  els.aiStatus.hidden = false;
-  if (ready) setTimeout(() => { els.aiStatus.hidden = true; }, 3500);
+  // Shown on BOTH upload and preview steps (preload often runs in preview).
+  const targets = [els.aiStatus, els.aiStatusPreview].filter(Boolean);
+  if (!targets.length) return;
+  clearTimeout(aiStatusTimer);
+  targets.forEach((el) => {
+    el.textContent = text;
+    el.classList.toggle('ready', !!ready);
+    el.hidden = false;
+  });
+  if (ready) aiStatusTimer = setTimeout(() => targets.forEach((el) => { el.hidden = true; }), 3500);
 }
-async function preloadAi() {
+function hideAiStatus() {
+  [els.aiStatus, els.aiStatusPreview].forEach((el) => { if (el) el.hidden = true; });
+}
+let preloadInFlight = null; // quality currently preloading
+let preloadQueued = null;   // quality switch requested during a preload
+const lastPreloadFailAt = { small: 0, medium: 0 };
+async function preloadAi(q) {
+  q = q === 'medium' ? 'medium' : 'small';
+  if (busy || aiReadyFor(q)) return;
+  if (preloadInFlight) {
+    if (preloadInFlight !== q) {
+      // User switched quality mid-preload: queue it, run right after.
+      preloadQueued = q;
+      setAiStatus(`Preparing ${QUALITY_LABEL[preloadInFlight]} AI… ${QUALITY_LABEL[q]} AI will prepare next.`);
+    }
+    return;
+  }
+  if (Date.now() - lastPreloadFailAt[q] < 30000) return; // no retry storm on hover
   const conn = navigator.connection;
-  if (conn && (conn.saveData || /2g/.test(conn.effectiveType || ''))) return;
+  if (conn && (conn.saveData || /2g/.test(conn.effectiveType || ''))) {
+    setAiStatus('Data saver is on — the AI model will download when you tap Remove Background.');
+    return;
+  }
+  preloadInFlight = q;
   try {
-    setAiStatus('Preparing AI…');
+    setAiStatus(`Preparing ${QUALITY_LABEL[q]} AI…`);
     const { preload } = await loadLibrary();
     if (typeof preload === 'function') {
-      downloadState.clear();
-      await preload(buildConfig('small'));
+      resetDownload(q);
+      // Never leave "Preparing AI…" stuck forever: time out, hide, and
+      // let the first real upload retry with a fresh config.
+      const cfg = buildConfig(q);
+      await Promise.race([
+        preload(cfg),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('preload timeout')), 180000)),
+      ]);
+      if (cfg.fetchArgs.cache === 'reload') goodFresh = false; // fresh success: reset
     }
-    aiReady = true;
-    setAiStatus('AI ready — images take seconds', true);
+    markAiReady(q);
+    setAiStatus(`${QUALITY_LABEL[q]} AI ready — images take seconds`, true);
   } catch (err) {
     // A failed preload must not poison the first real upload.
     console.warn('AI preload failed; will retry on upload.', err);
     configVersion++;
-    if (els.aiStatus) els.aiStatus.hidden = true;
+    goodFresh = true;
+    lastPreloadFailAt[q] = Date.now();
+    clearTimeout(aiStatusTimer);
+    hideAiStatus();
+  } finally {
+    preloadInFlight = null;
+    if (preloadQueued && preloadQueued !== q) {
+      const next = preloadQueued;
+      preloadQueued = null;
+      preloadAi(next); // queued quality switch runs now
+    } else preloadQueued = null;
   }
 }
-if ('requestIdleCallback' in window) requestIdleCallback(() => preloadAi(), { timeout: 4000 });
-else setTimeout(preloadAi, 1500);
+// Preload ONLY on intent (hover/focus/touch on upload controls, or after
+// a file is chosen) — passive visitors download nothing. Intent always
+// preloads the SELECTED quality: Best selected => Best preloads, not Fast.
+[els.dropzone, els.browseBtn, els.sampleBtn].forEach((el) => {
+  el.addEventListener('pointerenter', () => preloadAi(getQuality()));
+  el.addEventListener('focus', () => preloadAi(getQuality()));
+  el.addEventListener('touchstart', () => preloadAi(getQuality()), { passive: true });
+});
 
 // ---------- input handling ----------
 els.browseBtn.addEventListener('click', (e) => { e.stopPropagation(); els.fileInput.click(); });
 els.dropzone.addEventListener('click', () => els.fileInput.click());
 els.dropzone.addEventListener('keydown', (e) => {
+  // Nested button: keys on the button must not also trigger the dropzone
+  // (that opened the file dialog twice).
+  if (e.target !== els.dropzone) return;
   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); els.fileInput.click(); }
 });
 els.fileInput.addEventListener('change', () => {
@@ -246,99 +448,746 @@ els.fileInput.addEventListener('change', () => {
 ['dragleave', 'drop'].forEach((ev) => els.dropzone.addEventListener(ev, (e) => {
   e.preventDefault(); els.dropzone.classList.remove('drag');
 }));
-els.dropzone.addEventListener('drop', (e) => {
+// Drop anywhere on the page works; the browser must never navigate away
+// to a dropped file. Overlay hint while dragging files over the window.
+let dragDepth = 0;
+window.addEventListener('dragenter', (e) => {
+  e.preventDefault();
+  if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) {
+    dragDepth++;
+    if (!busy) els.dropOverlay.hidden = false;
+  }
+});
+window.addEventListener('dragover', (e) => { e.preventDefault(); });
+window.addEventListener('dragleave', (e) => {
+  if (!e.relatedTarget) dragDepth = 0; else dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) els.dropOverlay.hidden = true;
+});
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  els.dropOverlay.hidden = true;
+  els.dropzone.classList.remove('drag');
+  if (busy) return;
   const file = e.dataTransfer.files && e.dataTransfer.files[0];
   if (file) handleFile(file);
 });
 document.addEventListener('paste', (e) => {
+  if (busy) return;
+  if (currentStep === 'result') return; // never wipe a finished result by pasting
   const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith('image/'));
   if (item) { const f = item.getAsFile(); if (f) handleFile(f); }
 });
 els.sampleBtn.addEventListener('click', async () => {
   try {
-    const res = await fetch('sample.jpg');
+    // demo-before.jpg IS the sample (was duplicated as sample.jpg).
+    const res = await fetch('demo-before.jpg');
     if (!res.ok) throw new Error('sample missing');
     handleFile(new File([await res.blob()], 'sample.jpg', { type: 'image/jpeg' }));
   } catch { showError('Sample image could not be loaded. Please choose your own image.', false); }
 });
-els.retryBtn.addEventListener('click', () => { if (lastFile && !busy) handleFile(lastFile); });
+els.retryBtn.addEventListener('click', () => {
+  if (!lastFile || busy) return;
+  decodeAttempt++;
+  clearPendingDecoded(); // force a real re-decode on the rotated path
+  startProcessing();
+});
+els.removeBtn.addEventListener('click', () => { if (pending && !busy) startProcessing(); });
+els.changeBtn.addEventListener('click', () => { fileGen++; clearPending(); clearError(); show('upload'); });
+els.rerunBtn.addEventListener('click', () => {
+  if (busy || !lastFile) return;
+  setQuality(lastRunQuality === 'medium' ? 'small' : 'medium', false);
+  startProcessing();
+});
+function updateRerunBtn() {
+  const other = lastRunQuality === 'medium' ? 'small' : 'medium';
+  els.rerunBtn.textContent = `Re-run with ${QUALITY_LABEL[other]} quality`;
+}
 
+// ---------- robust decoding (HEIC / huge / odd formats) ----------
+async function sniffHeic(file) {
+  if (/heic|heif/i.test(file.type) || /\.(heic|heif)$/i.test(file.name || '')) return true;
+  try {
+    const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    const brand = String.fromCharCode(...head.slice(8, 12));
+    return head[4] === 0x66 && head[5] === 0x74 && head[6] === 0x79 && head[7] === 0x70 &&
+      /heic|heix|hevc|mif1|mif2|heif|heim|heis/.test(brand);
+  } catch { return false; }
+}
+// Read pixel dimensions from the file header (PNG/JPEG/WebP) so a >50MP
+// image is rejected before the browser tries to decode it into memory.
+async function sniffDimensions(file) {
+  try {
+    const buf = new Uint8Array(await file.slice(0, 262144).arrayBuffer());
+    const be32 = (o) => (buf[o] << 24 | buf[o + 1] << 16 | buf[o + 2] << 8 | buf[o + 3]) >>> 0;
+    const be16 = (o) => (buf[o] << 8 | buf[o + 1]);
+    const le24 = (o) => buf[o] | buf[o + 1] << 8 | buf[o + 2] << 16;
+    // PNG
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+      return { w: be32(16), h: be32(20) };
+    }
+    // JPEG: scan markers for a Start-Of-Frame
+    if (buf[0] === 0xff && buf[1] === 0xd8) {
+      let o = 2;
+      while (o + 9 < buf.length) {
+        if (buf[o] !== 0xff) { o++; continue; }
+        const marker = buf[o + 1];
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+          return { w: be16(o + 7), h: be16(o + 5) };
+        }
+        if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) { o += 2; continue; }
+        o += 2 + be16(o + 2);
+      }
+      return null;
+    }
+    // WebP
+    if (buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+        buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50) {
+      const chunk = String.fromCharCode(buf[12], buf[13], buf[14], buf[15]);
+      if (chunk === 'VP8X') return { w: le24(24) + 1, h: le24(27) + 1 };
+      if (chunk === 'VP8L') {
+        const bits = buf[21] | buf[22] << 8 | buf[23] << 16 | buf[24] << 24;
+        return { w: (bits & 0x3fff) + 1, h: ((bits >> 14) & 0x3fff) + 1 };
+      }
+      if (chunk === 'VP8 ') {
+        return { w: (buf[26] | buf[27] << 8) & 0x3fff, h: (buf[28] | buf[29] << 8) & 0x3fff };
+      }
+    }
+  } catch { /* fall through to decode-time check */ }
+  return null;
+}
+let heicLibPromise = null;
+function loadHeicLib() {
+  if (!heicLibPromise) {
+    heicLibPromise = new Promise((resolve, reject) => {
+      const sc = document.createElement('script');
+      sc.src = MODEL_BASE + 'heic2any.min.js'; // self-hosted
+      sc.onload = () => window.heic2any ? resolve(window.heic2any) : reject(new Error('heic lib missing'));
+      sc.onerror = () => reject(new Error('heic lib load failed'));
+      document.head.appendChild(sc);
+    }).catch((e) => { heicLibPromise = null; throw e; });
+  }
+  return heicLibPromise;
+}
+async function convertHeic(file) {
+  const heic2any = await loadHeicLib();
+  const out = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.92 });
+  return Array.isArray(out) ? out[0] : out;
+}
+
+// Three decode paths; Retry rotates to the next one.
+async function decodeSource(blob, attempt) {
+  const paths = ['bitmap', 'img', 'dataurl'];
+  const order = paths.map((_, i) => paths[(attempt + i) % paths.length]);
+  let lastErr = null;
+  for (const path of order) {
+    try {
+      if (path === 'bitmap' && 'createImageBitmap' in window) {
+        const bmp = await createImageBitmap(blob);
+        return { source: bmp, w: bmp.width, h: bmp.height, close: () => bmp.close && bmp.close() };
+      }
+      if (path === 'img') {
+        const url = URL.createObjectURL(blob);
+        try {
+          const img = await loadImage(url);
+          return { source: img, w: img.naturalWidth, h: img.naturalHeight, close: () => URL.revokeObjectURL(url) };
+        } catch (e) { URL.revokeObjectURL(url); throw e; }
+      }
+      if (path === 'dataurl') {
+        const dataUrl = await new Promise((res, rej) => {
+          const r = new FileReader();
+          r.onload = () => res(r.result); r.onerror = () => rej(new Error('read failed'));
+          r.readAsDataURL(blob);
+        });
+        const img = await loadImage(dataUrl);
+        return { source: img, w: img.naturalWidth, h: img.naturalHeight, close: () => {} };
+      }
+    } catch (e) { lastErr = e; console.warn('decode path failed:', path, e); }
+  }
+  throw lastErr || new Error('decode failed');
+}
+
+function clearPending() {
+  if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
+  els.previewImg.removeAttribute('src');
+  if (pending && pending.decoded) pending.decoded.close();
+  pending = null;
+}
+// Retry variant: drop the decoded image (force re-decode) but keep the
+// preview on screen in case the retry fails too.
+function clearPendingDecoded() {
+  if (pending && pending.decoded) pending.decoded.close();
+  pending = null;
+}
+function tooLargeError(w, h) {
+  const err = new Error(`That image is very large (${w} × ${h}). Please use an image under 50 megapixels, or resize it first.`);
+  err.code = 'TOO_LARGE';
+  return err;
+}
+
+// Select -> preview only. Processing starts on "Remove Background" tap.
 async function handleFile(file) {
   if (busy) return;
+  const gen = ++fileGen;
   clearError();
-  if (!file.type.startsWith('image/')) {
-    showError('That file is not an image. Please choose a JPG, PNG or WebP image.', false);
+  const isHeic = await sniffHeic(file);
+  if (gen !== fileGen) return;
+  if (!isHeic && file.type && !file.type.startsWith('image/')) {
+    showError('That file is not an image. Please choose a JPG, PNG, WebP or HEIC image.', false);
     return;
   }
   if (file.size > MAX_FILE_MB * 1024 * 1024) {
     showError(`Image is too large (${fmtBytes(file.size)}). Maximum is ${MAX_FILE_MB} MB.`, false);
     return;
   }
+  const sniffed = isHeic ? null : await sniffDimensions(file);
+  if (gen !== fileGen) return;
+  if (sniffed && sniffed.w * sniffed.h > MAX_PIXELS) {
+    showError(tooLargeError(sniffed.w, sniffed.h).message, false);
+    return;
+  }
   lastFile = file;
-  baseName = (file.name || 'image').replace(/\.[^.]+$/, '') || 'image';
-  busy = true;
-  releaseResult();
-  show('progress');
-  startProgress();
-  const quality = document.querySelector('input[name="quality"]:checked').value;
+  baseName = sanitizeName(file.name || 'image');
+  if (currentStep === 'result') { clearCustomBg(); releaseResult(); } // new image over a result
+  clearPending();
+  els.previewMeta.textContent = isHeic ? 'Converting HEIC photo…' : 'Loading preview…';
+  show('preview');
+  els.removeBtn.disabled = true;
   try {
-    const prepared = await prepareImage(file, MAX_SIDE);
-    originalUrl = URL.createObjectURL(prepared.blob);
-    setStage(aiReady ? 'detect' : 'download', aiReady ? 62 : 10);
+    const sourceBlob = isHeic ? await convertHeic(file) : file;
+    const decoded = await decodeSource(sourceBlob, decodeAttempt);
+    if (gen !== fileGen) { decoded.close(); return; }
+    if (decoded.w * decoded.h > MAX_PIXELS) {
+      decoded.close();
+      show('upload');
+      showError(tooLargeError(decoded.w, decoded.h).message, false);
+      return;
+    }
+    pending = { file, sourceBlob, decoded, isHeic };
+    previewUrl = URL.createObjectURL(sourceBlob);
+    els.previewImg.src = previewUrl;
+    els.previewMeta.textContent =
+      `${file.name || 'Image'} · ${decoded.w} × ${decoded.h} · ${fmtBytes(file.size)}` +
+      (Math.max(decoded.w, decoded.h) > MAX_SIDE ? ` · scaled to ${MAX_SIDE}px for speed` : '');
+    els.removeBtn.disabled = false;
+    preloadAi(getQuality()); // intent is clear once a file is chosen
+  } catch (err) {
+    if (gen !== fileGen) return;
+    console.error('Preview decode failed:', err);
+    show('upload');
+    showError(isHeic
+      ? 'This HEIC photo could not be converted in your browser. Open it in your gallery, save/export it as JPG, then choose that JPG here.'
+      : 'Your browser could not open this image. It may be an unsupported format — try a JPG or PNG, or tap Retry to try another way.', true);
+  }
+}
+
+// Draw decoded source to a capped canvas; conditional mild enhancement
+// only when stats say the image is dark (measured: strong enhancement
+// hurt detection; mild conditional is the safe version). Transparent
+// input is composited on white first — the model must never see alpha,
+// and stats ignore transparent pixels.
+function prepareCanvas(decoded, maxSide) {
+  const scale = Math.min(1, maxSide / Math.max(decoded.w, decoded.h));
+  const w = Math.max(1, Math.round(decoded.w * scale));
+  const h = Math.max(1, Math.round(decoded.h * scale));
+  // Stats from a tiny thumb, BOTH dims capped (a tall image must not
+  // allocate a 96 × 100000 canvas).
+  const tScale = Math.min(1, 96 / Math.max(decoded.w, decoded.h));
+  const thumb = document.createElement('canvas');
+  thumb.width = Math.max(1, Math.round(decoded.w * tScale));
+  thumb.height = Math.max(1, Math.round(decoded.h * tScale));
+  const tctx = thumb.getContext('2d', { willReadFrequently: true });
+  tctx.drawImage(decoded.source, 0, 0, thumb.width, thumb.height);
+  const px = tctx.getImageData(0, 0, thumb.width, thumb.height).data;
+  const lums = [];
+  for (let i = 0; i < px.length; i += 16) {
+    if (px[i + 3] < 128) continue; // transparent: not part of the scene
+    lums.push(0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]);
+  }
+  zeroCanvas(thumb);
+  let mean = 255, contrast = 1;
+  if (lums.length) {
+    lums.sort((a, b) => a - b);
+    mean = lums.reduce((a, b) => a + b, 0) / lums.length;
+    contrast = (lums[Math.floor(lums.length * 0.95)] - lums[Math.floor(lums.length * 0.05)]) / 255;
+  }
+  void contrast;
+
+  const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  // Measured on 14 difficult cases: contrast-stretch/unsharp HURT IoU;
+  // only very dark images (mean<40) gained from a mild lift. Nothing else.
+  let filter = '';
+  if (mean < 40) filter = 'brightness(1.28) contrast(1.06)';
+  if (filter) { if (busy) setStage('enhance', 14); ctx.filter = filter; }
+  ctx.drawImage(decoded.source, 0, 0, w, h);
+  ctx.filter = 'none';
+  return { canvas, w, h, downscaled: scale < 1, enhanced: !!filter };
+}
+// Model input is LOSSLESS PNG. JPEG q92 here measurably destroyed mask
+// IoU (compression artefacts around edges confuse the model).
+const canvasBlob = (canvas, type = 'image/png', q) =>
+  new Promise((r) => canvas.toBlob(r, type, q));
+
+// Connected-component labeling of an alpha plane (4-connectivity).
+// Shared by mask refinement (threshold 127) and preset trim (threshold 32).
+function labelComponents(a, w, h, threshold) {
+  const label = new Int32Array(w * h).fill(-1);
+  const stack = new Int32Array(w * h);
+  const comps = [];
+  for (let s0 = 0; s0 < w * h; s0++) {
+    if (a[s0] <= threshold || label[s0] >= 0) continue;
+    const id = comps.length;
+    let size = 0, sp = 0;
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    stack[sp++] = s0; label[s0] = id;
+    while (sp) {
+      const cur = stack[--sp]; size++;
+      const x = cur % w, y = (cur / w) | 0;
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (x > 0 && a[cur - 1] > threshold && label[cur - 1] < 0) { label[cur - 1] = id; stack[sp++] = cur - 1; }
+      if (x < w - 1 && a[cur + 1] > threshold && label[cur + 1] < 0) { label[cur + 1] = id; stack[sp++] = cur + 1; }
+      if (y > 0 && a[cur - w] > threshold && label[cur - w] < 0) { label[cur - w] = id; stack[sp++] = cur - w; }
+      if (y < h - 1 && a[cur + w] > threshold && label[cur + w] < 0) { label[cur + w] = id; stack[sp++] = cur + w; }
+    }
+    comps.push({ size, minX, minY, maxX, maxY });
+  }
+  return { label, comps };
+}
+
+// Cheap alpha refinement on a downscaled mask (<=1024): remove true
+// specks only. Measured: aggressive cleanup destroyed fine strands, so
+// thresholds stay tiny. Stats are LARGEST-COMPONENT based: a stray
+// false-positive blob far from the subject must not expand the bbox
+// (that suppressed flip-TTA for small subjects) or inflate coverage
+// (that let rescue passes keep FP garbage). Also returns a weak-alpha
+// CENTROID hint (alpha-weighted, alpha>16) so a corner subject can steer
+// the zoom rescue crop. Centroid only, never a bbox: sizing the crop from
+// the hint bbox spanned 59-94% of the frame (no real zoom).
+function refineMask(maskCanvas) {
+  const w = maskCanvas.width, h = maskCanvas.height;
+  const ctx = maskCanvas.getContext('2d', { willReadFrequently: true });
+  const img = ctx.getImageData(0, 0, w, h);
+  const a = new Uint8Array(w * h);
+  let sumA = 0, sumAX = 0, sumAY = 0;
+  for (let i = 0; i < w * h; i++) {
+    a[i] = img.data[i * 4 + 3];
+    if (a[i] > 16) {
+      sumA += a[i];
+      sumAX += a[i] * (i % w);
+      sumAY += a[i] * ((i / w) | 0);
+    }
+  }
+  const { label, comps } = labelComponents(a, w, h, 127);
+  const speckMax = Math.max(24, w * h * 0.0002);
+  let minX = w, minY = h, maxX = -1, maxY = -1, kept = 0;
+  let largest = null;
+  for (const c of comps) {
+    if (c.size >= speckMax && (!largest || c.size > largest.size)) largest = c;
+  }
+  for (let i = 0; i < w * h; i++) {
+    if (a[i] > 127 && comps[label[i]].size < speckMax) a[i] = 0;
+    if (a[i] > 127) {
+      kept++;
+      const x = i % w, y = (i / w) | 0;
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+    img.data[i * 4] = 255; img.data[i * 4 + 1] = 255; img.data[i * 4 + 2] = 255;
+    img.data[i * 4 + 3] = a[i];
+  }
+  ctx.putImageData(img, 0, 0);
+  const bbox = kept ? { minX, minY, maxX, maxY } : null;
+  return {
+    bbox, maskW: w, maskH: h,
+    coverage: kept / (w * h),
+    bboxFrac: bbox ? Math.max((maxX - minX + 1) / w, (maxY - minY + 1) / h) : 0,
+    largestCoverage: largest ? largest.size / (w * h) : 0,
+    largestBboxFrac: largest
+      ? Math.max((largest.maxX - largest.minX + 1) / w, (largest.maxY - largest.minY + 1) / h) : 0,
+    coherence: kept && largest ? largest.size / kept : 0,
+    weakHint: sumA ? {
+      cx: (sumAX / sumA + 0.5) / w,
+      cy: (sumAY / sumA + 0.5) / h,
+    } : null,
+  };
+}
+
+// Soft-alpha taper (Loop4 sweep-chosen): faint halo <=48 -> 0, mid
+// steepened (output 127 at input 147, so the alpha-once halo band
+// 128-180 falls below the kept threshold), strong >=200 preserved.
+// Piecewise-linear LUT; identical curve in tests/loop4.py (taper F).
+const TAPER_POINTS = [[0, 0], [48, 0], [147, 127], [200, 200], [255, 255]];
+const TAPER_LUT = (() => {
+  const lut = new Uint8Array(256);
+  for (let v = 0; v < 256; v++) {
+    let i = 0;
+    while (i < TAPER_POINTS.length - 2 && v > TAPER_POINTS[i + 1][0]) i++;
+    const [x0, y0] = TAPER_POINTS[i], [x1, y1] = TAPER_POINTS[i + 1];
+    lut[v] = Math.round(y0 + (y1 - y0) * (v - x0) / (x1 - x0));
+  }
+  return lut;
+})();
+function taperMask(maskCanvas) {
+  const ctx = maskCanvas.getContext('2d', { willReadFrequently: true });
+  const img = ctx.getImageData(0, 0, maskCanvas.width, maskCanvas.height);
+  for (let i = 3; i < img.data.length; i += 4) img.data[i] = TAPER_LUT[img.data[i]];
+  ctx.putImageData(img, 0, 0);
+}
+
+// Coverage/bbox of any drawable's alpha, measured on a <=1024 mask.
+function alphaStats(source, W, H) {
+  const mScale = Math.min(1, 1024 / Math.max(W, H));
+  const mask = document.createElement('canvas');
+  mask.width = Math.max(1, Math.round(W * mScale));
+  mask.height = Math.max(1, Math.round(H * mScale));
+  mask.getContext('2d').drawImage(source, 0, 0, mask.width, mask.height);
+  const stats = refineMask(mask);
+  zeroCanvas(mask);
+  return stats;
+}
+
+async function refineResult(blob, preparedCanvas, removeBackground, q, opts = {}) {
+  const bmp = await createImageBitmap(blob).catch(() => null);
+  let fallbackUrl = null;
+  let src = bmp;
+  if (!src) { fallbackUrl = URL.createObjectURL(blob); src = await loadImage(fallbackUrl); }
+  try {
+    const W = bmp ? bmp.width : src.naturalWidth;
+    const H = bmp ? bmp.height : src.naturalHeight;
+    const mScale = Math.min(1, 1024 / Math.max(W, H));
+    const mask = document.createElement('canvas');
+    mask.width = Math.max(1, Math.round(W * mScale));
+    mask.height = Math.max(1, Math.round(H * mScale));
+    mask.getContext('2d').drawImage(src, 0, 0, mask.width, mask.height);
+    let stats = refineMask(mask);
+
+    // Small subject: flipped second pass, alpha averaged (TTA).
+    // Measured: small-subject-on-busy IoU 0.45 -> 0.99 with flip TTA.
+    // Gate uses the LARGEST component's bbox, ignoring stray FP blobs
+    // (overall bbox let one stray suppress TTA: IoU .935 -> .439).
+    // Normal images pay no extra inference time (2-10s target safe).
+    let ttaApplied = false;
+    if (opts.allowFlip !== false && stats.bbox && preparedCanvas &&
+        stats.largestBboxFrac < 0.35 && stats.coverage < 0.35) {
+      try {
+        setStage('refine', 94);
+        const pw = preparedCanvas.width, ph = preparedCanvas.height;
+        const flip = document.createElement('canvas'); flip.width = pw; flip.height = ph;
+        const fctx = flip.getContext('2d');
+        fctx.translate(pw, 0); fctx.scale(-1, 1);
+        fctx.drawImage(preparedCanvas, 0, 0);
+        const flipBlob = await canvasBlob(flip, 'image/png'); // lossless
+        zeroCanvas(flip);
+        if (!flipBlob) throw new Error('flip encode failed');
+        const flipResult = await removeBackground(flipBlob, buildConfig(q));
+        const flipBmp = await createImageBitmap(flipResult);
+        const flipMask = document.createElement('canvas');
+        flipMask.width = mask.width; flipMask.height = mask.height;
+        const fmctx = flipMask.getContext('2d', { willReadFrequently: true });
+        fmctx.translate(mask.width, 0); fmctx.scale(-1, 1);
+        fmctx.drawImage(flipBmp, 0, 0, mask.width, mask.height);
+        if (flipBmp.close) flipBmp.close();
+        const mctx = mask.getContext('2d', { willReadFrequently: true });
+        const mImg = mctx.getImageData(0, 0, mask.width, mask.height);
+        const fImg = fmctx.getImageData(0, 0, mask.width, mask.height);
+        for (let i = 3; i < mImg.data.length; i += 4) {
+          mImg.data[i] = (mImg.data[i] + fImg.data[i]) >> 1;
+        }
+        mctx.putImageData(mImg, 0, 0);
+        zeroCanvas(flipMask);
+        stats = refineMask(mask);
+        ttaApplied = true;
+      } catch (e) { console.warn('flip second pass skipped:', e); }
+    }
+
+    // Soft-alpha taper, applied ONCE to the final mask — and skipped when
+    // flip-TTA ran: TTA averaging already suppresses halo, and tapering
+    // averaged alpha destroyed small multi-object subjects in simulation
+    // (Loop4: n_multiple_7_objects -0.15 with taper, 0 without). The
+    // centroid hint stays the pre-taper one; stats are re-measured on the
+    // tapered mask so coverage/EMPTY decisions match the shipped alpha.
+    if (!ttaApplied) {
+      const hint = stats.weakHint;
+      taperMask(mask);
+      stats = refineMask(mask);
+      stats.weakHint = hint;
+    }
+
+    // ALPHA-ONCE composite: prepared RGB (opaque) x mask alpha.
+    // Compositing the cutout (alpha already applied) with the mask again
+    // squared the alpha and eroded every soft edge. This holds for the
+    // flip-TTA averaged mask too: averaged alpha is applied exactly once.
+    const out = document.createElement('canvas'); out.width = W; out.height = H;
+    const octx = out.getContext('2d', { willReadFrequently: true });
+    if (preparedCanvas && preparedCanvas.width === W && preparedCanvas.height === H) {
+      octx.drawImage(preparedCanvas, 0, 0);
+      octx.globalCompositeOperation = 'destination-in';
+      octx.drawImage(mask, 0, 0, W, H);
+    } else {
+      // Defensive fallback (all call sites pass prepared): keep cutout RGB,
+      // overwrite alpha with mask alpha — still applied exactly once.
+      octx.drawImage(src, 0, 0);
+      const fullMask = document.createElement('canvas');
+      fullMask.width = W; fullMask.height = H;
+      fullMask.getContext('2d', { willReadFrequently: true }).drawImage(mask, 0, 0, W, H);
+      const outImg = octx.getImageData(0, 0, W, H);
+      const maskImg = fullMask.getContext('2d').getImageData(0, 0, W, H);
+      for (let i = 3; i < outImg.data.length; i += 4) outImg.data[i] = maskImg.data[i];
+      octx.putImageData(outImg, 0, 0);
+      zeroCanvas(fullMask);
+    }
+    const refined = await canvasBlob(out, 'image/png');
+    zeroCanvas(out); zeroCanvas(mask);
+    return { blob: refined || blob, ...stats, w: W, h: H };
+  } finally {
+    if (bmp && bmp.close) bmp.close();
+    if (fallbackUrl) URL.revokeObjectURL(fallbackUrl);
+  }
+}
+
+function isTinyDetection(r) {
+  if (!r.bbox) return true;
+  // Spread-out multi-subject (group/products): total coverage + overall
+  // bbox are healthy even if each subject is small — no rescue needed.
+  if (r.coverage >= 0.02 && r.bboxFrac >= 0.2) return false;
+  return r.largestCoverage < 0.002 || r.largestBboxFrac < 0.04;
+}
+// A rescue result may only replace the initial detection if it looks like
+// a real subject: sane coverage AND one component dominating. Scattered
+// FP garbage (many small blobs, or the whole frame) is rejected, so the
+// EMPTY error can fire instead of silently returning garbage.
+function isPlausibleRescue(r) {
+  return !!r.bbox && r.coverage >= 0.0005 && r.coverage <= 0.9 &&
+    r.largestCoverage >= 0.0005 && r.coherence >= 0.4;
+}
+
+// Rescue pass 1: zoom crop so a small subject fills more of the model's
+// view, then place the cutout back into the full frame. Crop is a FIXED
+// 55% of the frame per axis, centered on the weak-alpha centroid when one
+// exists (corner subjects are missed by a fixed center crop), else the
+// frame center. Never larger: hint-bbox sizing spanned 59-94% of the
+// frame, which is not a zoom.
+async function zoomCropPass(preparedCanvas, removeBackground, q, hint) {
+  const pw = preparedCanvas.width, ph = preparedCanvas.height;
+  const cropW = Math.max(1, Math.round(pw * 0.55));
+  const cropH = Math.max(1, Math.round(ph * 0.55));
+  const cropX = Math.min(pw - cropW,
+    Math.max(0, Math.round((hint ? hint.cx : 0.5) * pw - cropW / 2)));
+  const cropY = Math.min(ph - cropH,
+    Math.max(0, Math.round((hint ? hint.cy : 0.5) * ph - cropH / 2)));
+  const crop = document.createElement('canvas'); crop.width = cropW; crop.height = cropH;
+  crop.getContext('2d').drawImage(preparedCanvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+  const cropBlob = await canvasBlob(crop, 'image/png');
+  if (!cropBlob) { zeroCanvas(crop); throw new Error('crop encode failed'); }
+  const cut = await removeBackground(cropBlob, buildConfig(q));
+  // Prepared crop RGB x mask alpha (alpha once); crop kept alive for this.
+  const refined = await refineResult(cut, crop, removeBackground, q, { allowFlip: false });
+  zeroCanvas(crop);
+  const bmp = await createImageBitmap(refined.blob).catch(() => null);
+  let url = null;
+  const img = bmp || await loadImage(url = URL.createObjectURL(refined.blob));
+  const full = document.createElement('canvas'); full.width = pw; full.height = ph;
+  full.getContext('2d').drawImage(img, cropX, cropY, cropW, cropH);
+  if (bmp && bmp.close) bmp.close();
+  if (url) URL.revokeObjectURL(url);
+  const stats = alphaStats(full, pw, ph);
+  const blob = await canvasBlob(full, 'image/png');
+  zeroCanvas(full);
+  if (!blob) throw new Error('crop composite failed');
+  return { blob, ...stats, w: pw, h: ph };
+}
+
+// Rescue pass 2: full-frame flipped pass, unflipped back.
+async function flipPass(preparedCanvas, removeBackground, q) {
+  const pw = preparedCanvas.width, ph = preparedCanvas.height;
+  const flip = document.createElement('canvas'); flip.width = pw; flip.height = ph;
+  const fctx = flip.getContext('2d');
+  fctx.translate(pw, 0); fctx.scale(-1, 1);
+  fctx.drawImage(preparedCanvas, 0, 0);
+  const flipBlob = await canvasBlob(flip, 'image/png');
+  if (!flipBlob) { zeroCanvas(flip); throw new Error('flip encode failed'); }
+  const cut = await removeBackground(flipBlob, buildConfig(q));
+  // Prepared flipped RGB x mask alpha (alpha once), unflipped below.
+  const refined = await refineResult(cut, flip, removeBackground, q, { allowFlip: false });
+  zeroCanvas(flip);
+  const bmp = await createImageBitmap(refined.blob).catch(() => null);
+  let url = null;
+  const img = bmp || await loadImage(url = URL.createObjectURL(refined.blob));
+  const full = document.createElement('canvas'); full.width = pw; full.height = ph;
+  const ctx = full.getContext('2d');
+  ctx.translate(pw, 0); ctx.scale(-1, 1);
+  ctx.drawImage(img, 0, 0, pw, ph);
+  if (bmp && bmp.close) bmp.close();
+  if (url) URL.revokeObjectURL(url);
+  const stats = alphaStats(full, pw, ph);
+  const blob = await canvasBlob(full, 'image/png');
+  zeroCanvas(full);
+  if (!blob) throw new Error('flip composite failed');
+  return { blob, ...stats, w: pw, h: ph };
+}
+
+async function startProcessing() {
+  if (busy || !lastFile) return;
+  clearError();
+  busy = true;
+  usedFreshThisRun = false;
+  const q = getQuality();
+  const prevRunQuality = lastRunQuality;
+  lastRunQuality = q;
+  const isRerun = !!resultBlob; // keep the old result until the new one succeeds
+  show('progress');
+  startProgress(q);
+  let prepared = null;
+  try {
+    // Re-decode on retry with the alternate path; first run reuses preview decode.
+    let decoded = pending && pending.decoded;
+    let sourceBlob = pending && pending.sourceBlob;
+    if (!decoded) {
+      const isHeic = await sniffHeic(lastFile);
+      sourceBlob = isHeic ? await convertHeic(lastFile) : lastFile;
+      decoded = await decodeSource(sourceBlob, decodeAttempt);
+      pending = { file: lastFile, sourceBlob, decoded, isHeic };
+    }
+    if (decoded.w * decoded.h > MAX_PIXELS) throw tooLargeError(decoded.w, decoded.h);
+    prepared = prepareCanvas(decoded, MAX_SIDE);
+    const inputBlob = await canvasBlob(prepared.canvas, 'image/png');
+    if (!inputBlob) throw new Error('Could not prepare that image.');
+    if (aiReadyFor(q)) setStage('detect', 62);
+    else {
+      // Download stage appears only when fetch progress actually runs.
+      pctCap = Math.max(pctCap, 18);
+      els.progressPct.textContent = `Preparing the ${QUALITY_LABEL[q]} AI model (${QUALITY_SIZE[q]}, first time only)…`;
+    }
 
     const { removeBackground } = await loadLibrary();
     let blob;
     try {
-      downloadState.clear();
-      blob = await removeBackground(prepared.blob, buildConfig(quality));
+      resetDownload(q);
+      blob = await removeBackground(inputBlob, buildConfig(q));
     } catch (firstErr) {
-      // One automatic recovery attempt: fresh init (new memo key),
-      // model re-downloaded bypassing a possibly corrupt HTTP cache,
-      // and a smaller image if memory was the problem.
       console.warn('First attempt failed, retrying fresh:', firstErr);
       configVersion++;
-      els.progressPct.textContent = 'Retrying with a fresh AI download…';
-      setStage('download', Math.max(pctCap, 20));
-      const smaller = await prepareImage(file, 2048);
-      downloadState.clear();
-      blob = await removeBackground(smaller.blob, buildConfig(quality, true));
-      goodFresh = true;
-      prepared.blob = smaller.blob;
-      prepared.downscaled = smaller.downscaled;
-      prepared.origW = smaller.origW; prepared.origH = smaller.origH;
-      if (originalUrl) URL.revokeObjectURL(originalUrl);
-      originalUrl = URL.createObjectURL(prepared.blob);
+      setStickyNote('Retrying…', true);
+      pctCap = Math.max(pctCap, 24);
+      const smaller = prepareCanvas(decoded, 1600);
+      const smallerBlob = await canvasBlob(smaller.canvas, 'image/png');
+      if (!smallerBlob) { zeroCanvas(smaller.canvas); throw firstErr; }
+      zeroCanvas(prepared.canvas);
+      prepared = smaller;
+      resetDownload(q);
+      blob = await removeBackground(smallerBlob, buildConfig(q, true));
     }
-    aiReady = true;
+    markAiReady(q);
+    setStage('refine', 93);
+    let best = await refineResult(blob, prepared.canvas, removeBackground, q);
+
+    // Empty/tiny detection: never return a blank (or FP garbage) silently.
+    // ALWAYS run both rescues — zoom crop (hint-steered) AND flip pass —
+    // a zoom "success" must not suppress the flip pass or the EMPTY error.
+    // A rescue only replaces the initial result if plausible (sane
+    // coverage + dominant component) and its largest component is bigger.
+    if (isTinyDetection(best)) {
+      setStickyNote('Subject looks small — trying a closer view…');
+      try {
+        const zoomed = await zoomCropPass(prepared.canvas, removeBackground, q, best.weakHint);
+        if (isPlausibleRescue(zoomed) && zoomed.largestCoverage > best.largestCoverage) best = zoomed;
+      } catch (e) { console.warn('zoom rescue skipped:', e); }
+      try {
+        const flipped = await flipPass(prepared.canvas, removeBackground, q);
+        if (isPlausibleRescue(flipped) && flipped.largestCoverage > best.largestCoverage) best = flipped;
+      } catch (e) { console.warn('flip rescue skipped:', e); }
+      setStickyNote('');
+    }
+    if (!best.bbox || best.largestCoverage < 0.0005) {
+      const err = new Error('We could not find a clear subject in this image. Try a closer crop with the subject larger in the frame, then remove again.');
+      err.code = 'EMPTY';
+      throw err;
+    }
+    blob = best.blob;
+
+    // Swap in the new result (old URLs revoked only now). Original/blur
+    // source is a <=2048 canvas from the already-decoded image — never a
+    // second full-res decode. Before-view uses a capped JPEG of it.
+    const newOriginalImg = cappedCanvas(decoded.source, decoded.w, decoded.h);
+    const beforeBlob = await canvasBlob(newOriginalImg, 'image/jpeg', 0.92);
+    const newOriginalUrl = beforeBlob ? URL.createObjectURL(beforeBlob) : URL.createObjectURL(sourceBlob);
+    const newResultUrl = URL.createObjectURL(blob);
+    let newResultImg;
+    try {
+      newResultImg = await loadImage(newResultUrl);
+    } catch (e) {
+      URL.revokeObjectURL(newOriginalUrl);
+      URL.revokeObjectURL(newResultUrl);
+      zeroCanvas(newOriginalImg);
+      throw e;
+    }
+    if (originalUrl) URL.revokeObjectURL(originalUrl);
+    if (originalImg && originalImg.tagName === 'CANVAS') zeroCanvas(originalImg);
+    if (resultUrl) URL.revokeObjectURL(resultUrl);
+    if (previewCompositeUrl) { URL.revokeObjectURL(previewCompositeUrl); previewCompositeUrl = null; }
+    previewGen++;
+    if (trimmedCache) { zeroCanvas(trimmedCache.canvas); trimmedCache = null; }
+    originalUrl = newOriginalUrl;
+    originalImg = newOriginalImg;
     resultBlob = blob;
-    resultUrl = URL.createObjectURL(resultBlob);
-    resultImg = await loadImage(resultUrl);
+    resultUrl = newResultUrl;
+    resultImg = newResultImg;
     finishProgress();
 
     els.beforeImg.src = originalUrl;
     els.afterImg.src = resultUrl;
-    els.afterImg.classList.add('checker');
-    els.afterImg.style.background = '';
     setCompare(50);
-    selectBg('transparent');
-    els.sizeLine.innerHTML =
-      `<b>${resultImg.naturalWidth} × ${resultImg.naturalHeight}</b> · transparent PNG · ${fmtBytes(resultBlob.size)}` +
-      (prepared.downscaled ? `<br><small>Scaled down from ${prepared.origW} × ${prepared.origH} to keep your browser fast.</small>` : '');
+    if (!isRerun) {
+      shadowOn = false;
+      els.shadowToggle.checked = false;
+      setResizePreset('original');
+      selectBg('transparent');
+    } else {
+      selectBg(chosenBg); // re-render preview composite for the new cutout
+      updateResizeNote();
+    }
+    updateRerunBtn();
+    resultMeta = { downscaled: prepared.downscaled, srcW: decoded.w, srcH: decoded.h };
+    updateSizeLine();
+    clearPending(); // decoded image + preview released; lastFile kept for re-run
     show('result');
     requestAnimationFrame(syncBeforeWidth);
+    if (usedFreshThisRun) goodFresh = false; // one fresh success is enough
   } catch (err) {
     console.error('Background removal failed:', err);
-    configVersion++; goodFresh = false; // next manual retry also gets a fresh init
+    if (err.code !== 'EMPTY' && err.code !== 'TOO_LARGE') {
+      configVersion++;
+      goodFresh = true; // next attempt bypasses a possibly-poisoned cache once
+    }
     stopProgressTimers();
-    show('upload');
-    showError(friendlyError(err));
+    if (isRerun && resultBlob) {
+      // Rerun failed: old result stays, so quality + label must describe
+      // IT again, not the failed attempt.
+      lastRunQuality = prevRunQuality;
+      setQuality(prevRunQuality, false);
+      updateRerunBtn();
+    }
+    if (!resultBlob && originalUrl) { URL.revokeObjectURL(originalUrl); originalUrl = null; }
+    if (resultBlob) show('result');               // re-run failed: old result intact
+    else if (previewUrl && err.code !== 'TOO_LARGE') { show('preview'); els.removeBtn.disabled = false; }
+    else show('upload');
+    showError(friendlyError(err), err.code !== 'TOO_LARGE');
   } finally {
+    if (prepared) zeroCanvas(prepared.canvas);
     busy = false;
   }
 }
 
 function friendlyError(err) {
+  if (err && (err.code === 'EMPTY' || err.code === 'TOO_LARGE')) return err.message;
   const m = String((err && err.message) || err || '');
+  if (/heic/i.test(m)) {
+    return 'This HEIC photo could not be converted in your browser. Open it in your gallery, save/export it as JPG, then choose that JPG here.';
+  }
   if (/Failed to fetch .* with size|Resource .* not found|Resource metadata/i.test(m)) {
     return 'The AI model download was interrupted, so the saved copy is incomplete. Tap Retry — it will download a fresh copy.';
   }
@@ -348,53 +1197,45 @@ function friendlyError(err) {
   if (/memory|allocation|out of memory/i.test(m)) {
     return 'Your browser ran out of memory for this image. Tap Retry (a smaller copy will be used) or choose a smaller image.';
   }
-  if (/^TypeError: Failed to fetch|NetworkError|network request failed/i.test(m)) {
+  if (/Failed to fetch|NetworkError|network request failed/i.test(m)) {
     return 'Network error while downloading the AI model. Check your connection, then tap Retry.';
   }
-  if (/Could not read that image/i.test(m)) return m;
-  return `Something went wrong (${m.slice(0, 120) || 'unknown error'}). Tap Retry — if it keeps happening, try another image.`;
-}
-
-// Decode + downscale so huge phone photos stay fast and don't OOM the tab.
-async function prepareImage(file, maxSide) {
-  const url = URL.createObjectURL(file);
-  try {
-    const img = await loadImage(url);
-    const { naturalWidth: w, naturalHeight: h } = img;
-    if (Math.max(w, h) <= maxSide) return { blob: file, downscaled: false, origW: w, origH: h };
-    const scale = maxSide / Math.max(w, h);
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(w * scale);
-    canvas.height = Math.round(h * scale);
-    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.92));
-    canvas.width = 0; canvas.height = 0; // release backing store
-    if (!blob) throw new Error('Could not read that image. It may be corrupted or an unsupported format.');
-    return { blob, downscaled: true, origW: w, origH: h };
-  } finally {
-    URL.revokeObjectURL(url);
+  if (/decode|read that image|prepare that image/i.test(m)) {
+    return 'Your browser could not open this image. Tap Retry to try another way, or choose a JPG or PNG.';
   }
+  return `Something went wrong (${m.slice(0, 120) || 'unknown error'}). Tap Retry — if it keeps happening, try another image.`;
 }
 
 function loadImage(src) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Could not read that image. It may be corrupted or an unsupported format.'));
+    img.onerror = () => reject(new Error('decode failed'));
     img.src = src;
   });
 }
 
-// ---------- before/after slider ----------
+// ---------- before/after sliders (pointer + keyboard) ----------
 function syncBeforeWidth() {
   els.beforeImg.style.width = els.compare.clientWidth + 'px';
 }
 window.addEventListener('resize', syncBeforeWidth);
+let comparePct = 50;
 function setCompare(pct) {
-  pct = Math.min(100, Math.max(0, pct));
-  els.beforeWrap.style.width = pct + '%';
-  els.handle.style.left = pct + '%';
+  comparePct = Math.min(100, Math.max(0, pct));
+  els.beforeWrap.style.width = comparePct + '%';
+  els.handle.style.left = comparePct + '%';
+  els.compare.setAttribute('aria-valuenow', String(Math.round(comparePct)));
+  els.compare.setAttribute('aria-valuetext', `${Math.round(comparePct)}% before`);
 }
+function sliderKeys(e, get, set) {
+  const step = e.shiftKey ? 10 : 2;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { e.preventDefault(); set(get() - step); }
+  else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { e.preventDefault(); set(get() + step); }
+  else if (e.key === 'Home') { e.preventDefault(); set(0); }
+  else if (e.key === 'End') { e.preventDefault(); set(100); }
+}
+els.compare.addEventListener('keydown', (e) => sliderKeys(e, () => comparePct, setCompare));
 let dragging = false;
 function compareFromEvent(e) {
   const rect = els.compare.getBoundingClientRect();
@@ -407,55 +1248,336 @@ els.compare.addEventListener('pointermove', (e) => { if (dragging) compareFromEv
 ['pointerup', 'pointercancel'].forEach((ev) =>
   els.compare.addEventListener(ev, () => { dragging = false; }));
 
-// ---------- background choice + compositing ----------
+// ---------- background choice, shadow, resize presets ----------
+function needsCompositePreview() {
+  // A resize preset must preview trimmed/centered/padded exactly like the
+  // download — CSS background alone cannot show that.
+  return shadowOn || chosenBg === 'blur' || chosenBg === 'custom-image' ||
+    !!RESIZE_PRESETS[resizePreset];
+}
+// sizeLine always reflects the actual download: preset dims or original,
+// background/format, and the real PNG size only when it IS the download.
+function updateSizeLine() {
+  if (!resultImg) return;
+  const preset = RESIZE_PRESETS[resizePreset];
+  const bgLabel = chosenBg === 'transparent' ? 'transparent PNG'
+    : chosenBg === 'blur' ? 'blurred background · PNG / JPG'
+    : chosenBg === 'custom-image' ? 'custom background · PNG / JPG'
+    : 'new background · PNG / JPG';
+  let line = preset
+    ? `<b>${preset.w} × ${preset.h}</b> · ${preset.label} · ${bgLabel}`
+    : `<b>${resultImg.naturalWidth} × ${resultImg.naturalHeight}</b> · ${bgLabel}`;
+  if (!preset && chosenBg === 'transparent' && !shadowOn && resultBlob) {
+    line += ` · ${fmtBytes(resultBlob.size)}`;
+  }
+  if (resultMeta && resultMeta.downscaled) {
+    line += `<br><small>Scaled down from ${resultMeta.srcW} × ${resultMeta.srcH} to keep it fast.</small>`;
+  }
+  els.sizeLine.innerHTML = line;
+}
 function selectBg(value) {
   chosenBg = value;
-  els.bgOptions.querySelectorAll('.swatch[data-bg]').forEach((s) =>
-    s.classList.toggle('selected', s.dataset.bg === value));
-  els.afterImg.classList.toggle('checker', value === 'transparent');
-  if (value === 'transparent') els.afterImg.style.background = '';
-  else if (value.startsWith('gradient:')) {
-    const colors = GRADIENTS[value.slice(9)];
-    els.afterImg.style.background = `linear-gradient(135deg, ${colors.join(',')})`;
-  } else els.afterImg.style.background = value;
+  els.bgOptions.querySelectorAll('.swatch[data-bg]').forEach((s) => {
+    const on = s.dataset.bg === value;
+    s.classList.toggle('selected', on);
+    s.setAttribute('aria-pressed', String(on));
+  });
+  const customOn = value.startsWith('#') &&
+    !els.bgOptions.querySelector(`.swatch[data-bg="${value}"]`);
+  // Labels cannot carry aria-pressed; selected ring + labelled inputs only.
+  els.customColorWrap.classList.toggle('selected', customOn);
+  els.bgImageWrap.classList.toggle('selected', value === 'custom-image');
+  els.blurRow.hidden = value !== 'blur';
+  els.afterImg.classList.toggle('checker', value === 'transparent' && !shadowOn);
+  if (needsCompositePreview()) {
+    els.afterImg.style.background = '';
+    renderPreviewComposite();
+  } else {
+    if (previewCompositeUrl) { URL.revokeObjectURL(previewCompositeUrl); previewCompositeUrl = null; }
+    previewGen++;
+    if (resultUrl) els.afterImg.src = resultUrl;
+    if (value === 'transparent') els.afterImg.style.background = '';
+    else if (value.startsWith('gradient:')) {
+      const colors = GRADIENTS[value.slice(9)];
+      els.afterImg.style.background = `linear-gradient(135deg, ${colors.join(',')})`;
+    } else els.afterImg.style.background = value;
+  }
+  updateSizeLine();
 }
 els.bgOptions.addEventListener('click', (e) => {
   const sw = e.target.closest('.swatch[data-bg]');
   if (sw) selectBg(sw.dataset.bg);
 });
 els.customColor.addEventListener('input', () => selectBg(els.customColor.value));
+els.blurRange.addEventListener('input', () => {
+  blurIntensity = Number(els.blurRange.value);
+  els.blurVal.textContent = blurIntensity;
+  if (chosenBg === 'blur') renderPreviewComposite();
+});
+const MAX_BG_MB = 15;
+function clearCustomBg() {
+  if (bgImage && bgImage.tagName === 'CANVAS') zeroCanvas(bgImage);
+  bgImage = null;
+  if (bgImageUrl) { URL.revokeObjectURL(bgImageUrl); bgImageUrl = null; }
+  els.bgImageWrap.style.backgroundImage = '';
+  els.bgImageWrap.classList.remove('has-image', 'selected');
+  if (chosenBg === 'custom-image') chosenBg = 'transparent';
+}
+els.bgImageInput.addEventListener('change', async () => {
+  const file = els.bgImageInput.files[0];
+  els.bgImageInput.value = '';
+  if (!file) return;
+  if (file.size > MAX_BG_MB * 1024 * 1024) {
+    showError(`That background image is too large (${fmtBytes(file.size)}). Maximum is ${MAX_BG_MB} MB.`, false);
+    return;
+  }
+  const isHeic = await sniffHeic(file);
+  if (!isHeic && file.type && !file.type.startsWith('image/')) {
+    showError('That file is not an image. Choose a JPG, PNG, WebP or HEIC background.', false);
+    return;
+  }
+  let decoded = null;
+  try {
+    const sourceBlob = isHeic ? await convertHeic(file) : file;
+    decoded = await decodeSource(sourceBlob, 0);
+    if (decoded.w * decoded.h > MAX_PIXELS) throw tooLargeError(decoded.w, decoded.h);
+    const canvas = cappedCanvas(decoded.source, decoded.w, decoded.h);
+    const thumbBlob = await canvasBlob(canvas, 'image/jpeg', 0.85);
+    clearCustomBg();
+    bgImage = canvas;
+    bgImageUrl = thumbBlob ? URL.createObjectURL(thumbBlob) : null;
+    if (bgImageUrl) els.bgImageWrap.style.backgroundImage = `url("${bgImageUrl}")`;
+    els.bgImageWrap.classList.add('has-image');
+    selectBg('custom-image');
+  } catch (err) {
+    console.error('Custom background failed:', err);
+    showError(isHeic
+      ? 'This HEIC background could not be converted in your browser. Save/export it as JPG, then choose that JPG here.'
+      : 'That background image could not be opened. Try a JPG or PNG.', false);
+  } finally {
+    if (decoded) decoded.close();
+  }
+});
+els.shadowToggle.addEventListener('change', () => {
+  shadowOn = els.shadowToggle.checked;
+  selectBg(chosenBg);
+});
+function setResizePreset(value) {
+  resizePreset = RESIZE_PRESETS[value] !== undefined ? value : 'original';
+  els.resizeOptions.querySelectorAll('[data-preset]').forEach((b) => {
+    const on = b.dataset.preset === resizePreset;
+    b.classList.toggle('selected', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  updateResizeNote();
+  updateSizeLine();
+  if (resultImg) selectBg(chosenBg); // preview composite gains/loses preset framing
+}
+function updateResizeNote() {
+  const preset = RESIZE_PRESETS[resizePreset];
+  els.resizeNote.textContent = preset
+    ? `Download size: ${preset.w} × ${preset.h} — subject auto-trimmed, centered with padding.`
+    : 'Download size: original, no trimming.';
+}
+els.resizeOptions.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-preset]');
+  if (btn) setResizePreset(btn.dataset.preset);
+});
 
-async function compositeBlob(format) {
-  if (format === 'image/png' && chosenBg === 'transparent') return resultBlob;
-  const canvas = document.createElement('canvas');
-  canvas.width = resultImg.naturalWidth;
-  canvas.height = resultImg.naturalHeight;
-  const ctx = canvas.getContext('2d');
+// Subject trimmed to its alpha bbox (cached per result). Bbox from a
+// <=1024 mask: alpha>32 and components under 0.1% of the frame ignored,
+// so faint noise/specks cannot expand the trim and shrink the subject.
+function getTrimmed() {
+  if (trimmedCache) return trimmedCache.canvas;
+  const W = resultImg.naturalWidth, H = resultImg.naturalHeight;
+  const mScale = Math.min(1, 1024 / Math.max(W, H));
+  const mw = Math.max(1, Math.round(W * mScale));
+  const mh = Math.max(1, Math.round(H * mScale));
+  const mask = document.createElement('canvas'); mask.width = mw; mask.height = mh;
+  const mctx = mask.getContext('2d', { willReadFrequently: true });
+  mctx.drawImage(resultImg, 0, 0, mw, mh);
+  const data = mctx.getImageData(0, 0, mw, mh).data;
+  const a = new Uint8Array(mw * mh);
+  for (let i = 0; i < mw * mh; i++) a[i] = data[i * 4 + 3];
+  zeroCanvas(mask);
+  const { comps } = labelComponents(a, mw, mh, 32);
+  const minComp = mw * mh * 0.001;
+  let minX = mw, minY = mh, maxX = -1, maxY = -1;
+  for (const c of comps) {
+    if (c.size < minComp) continue;
+    if (c.minX < minX) minX = c.minX; if (c.maxX > maxX) maxX = c.maxX;
+    if (c.minY < minY) minY = c.minY; if (c.maxY > maxY) maxY = c.maxY;
+  }
+  if (maxX < 0) { // nothing solid: whole frame, untrimmed
+    const full = document.createElement('canvas'); full.width = W; full.height = H;
+    full.getContext('2d').drawImage(resultImg, 0, 0);
+    trimmedCache = { canvas: full };
+    return full;
+  }
+  const margin = Math.ceil(1 / mScale) + 1;
+  const x0 = Math.max(0, Math.floor(minX / mScale) - margin);
+  const y0 = Math.max(0, Math.floor(minY / mScale) - margin);
+  const x1 = Math.min(W - 1, Math.ceil((maxX + 1) / mScale) + margin);
+  const y1 = Math.min(H - 1, Math.ceil((maxY + 1) / mScale) + margin);
+  const trimmed = document.createElement('canvas');
+  trimmed.width = x1 - x0 + 1;
+  trimmed.height = y1 - y0 + 1;
+  trimmed.getContext('2d').drawImage(resultImg, x0, y0, trimmed.width, trimmed.height, 0, 0, trimmed.width, trimmed.height);
+  trimmedCache = { canvas: trimmed };
+  return trimmed;
+}
+
+function drawCover(ctx, img, W, H) {
+  const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+  const scale = Math.max(W / iw, H / ih);
+  const dw = iw * scale, dh = ih * scale;
+  ctx.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
+}
+function fillBackground(ctx, W, H, opaqueFallback) {
   if (chosenBg === 'transparent') {
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-  } else if (chosenBg.startsWith('gradient:')) {
+    if (opaqueFallback) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H); }
+    return;
+  }
+  if (chosenBg === 'blur' && originalImg) {
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H); // transparent originals
+    // Downscale-upscale blur (works everywhere, unlike ctx.filter).
+    // With a preset the subject is trimmed/centered, so the blurred
+    // original's subject ghost no longer aligns under it: blur much
+    // stronger + overscan-scale more so no ghost outline survives.
+    const presetBlur = !!RESIZE_PRESETS[resizePreset];
+    const divisor = Math.max(2, blurIntensity * (presetBlur ? 2.4 : 1));
+    const small = document.createElement('canvas');
+    small.width = Math.max(2, Math.round(W / divisor));
+    small.height = Math.max(2, Math.round(H / divisor));
+    drawCover(small.getContext('2d'), originalImg, small.width, small.height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    // Slight overscan hides soft edges.
+    const over = Math.max(4, Math.round(Math.min(W, H) * (presetBlur ? 0.07 : 0.02)));
+    ctx.drawImage(small, -over, -over, W + over * 2, H + over * 2);
+    zeroCanvas(small);
+    return;
+  }
+  if (chosenBg === 'custom-image' && bgImage) {
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
+    drawCover(ctx, bgImage, W, H);
+    return;
+  }
+  if (chosenBg.startsWith('gradient:')) {
     const colors = GRADIENTS[chosenBg.slice(9)];
-    const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+    const grad = ctx.createLinearGradient(0, 0, W, H);
     colors.forEach((c, i) => grad.addColorStop(i / (colors.length - 1), c));
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
   } else {
-    ctx.fillStyle = chosenBg;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = chosenBg.startsWith('#') ? chosenBg : '#ffffff';
   }
-  ctx.drawImage(resultImg, 0, 0);
+  ctx.fillRect(0, 0, W, H);
+}
+function drawSubject(ctx, img, dx, dy, dw, dh, canvasW, canvasH) {
+  if (shadowOn) {
+    // Silhouette offscreen pass ONLY: drawing the subject itself with a
+    // shadow then again plain double-composited semi-transparent edges
+    // (dark fringe). Here a black silhouette is drawn off-canvas with a
+    // compensating shadow offset, so only its shadow lands in frame;
+    // the subject is then drawn exactly once.
+    const profile = resizePreset === 'profile';
+    const blur = Math.max(4, Math.min(canvasW, canvasH) * (profile ? 0.014 : 0.03));
+    const offsetY = Math.max(1, canvasH * (profile ? 0.006 : 0.015));
+    const sil = document.createElement('canvas');
+    sil.width = Math.max(1, Math.ceil(dw));
+    sil.height = Math.max(1, Math.ceil(dh));
+    const sctx = sil.getContext('2d');
+    sctx.drawImage(img, 0, 0, sil.width, sil.height);
+    sctx.globalCompositeOperation = 'source-in';
+    sctx.fillStyle = '#000000';
+    sctx.fillRect(0, 0, sil.width, sil.height);
+    const shift = Math.ceil(canvasW + dw + blur * 2);
+    ctx.save();
+    ctx.shadowColor = profile ? 'rgba(0,0,0,0.28)' : 'rgba(0,0,0,0.35)';
+    ctx.shadowBlur = blur;
+    ctx.shadowOffsetX = shift;
+    ctx.shadowOffsetY = offsetY;
+    ctx.drawImage(sil, dx - shift, dy, dw, dh);
+    ctx.restore();
+    zeroCanvas(sil);
+  }
+  ctx.drawImage(img, dx, dy, dw, dh);
+}
+
+// Build the download/preview canvas. presetDims=null -> original frame.
+function buildCompositeCanvas(opaqueFallback, maxSide) {
+  const preset = RESIZE_PRESETS[resizePreset];
+  let W, H;
+  if (preset) { W = preset.w; H = preset.h; }
+  else { W = resultImg.naturalWidth; H = resultImg.naturalHeight; }
+  if (maxSide && Math.max(W, H) > maxSide) {
+    // Preview: same framing (trim/center/padding), scaled down.
+    const s = maxSide / Math.max(W, H);
+    W = Math.max(1, Math.round(W * s)); H = Math.max(1, Math.round(H * s));
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  fillBackground(ctx, W, H, opaqueFallback);
+  if (preset) {
+    const subject = getTrimmed();
+    const padX = W * preset.pad, padY = H * preset.pad;
+    const availW = W - padX * 2, availH = H - padY * 2;
+    const scale = Math.min(availW / subject.width, availH / subject.height);
+    const dw = subject.width * scale, dh = subject.height * scale;
+    drawSubject(ctx, subject, (W - dw) / 2, (H - dh) / 2, dw, dh, W, H);
+  } else {
+    drawSubject(ctx, resultImg, 0, 0, W, H, W, H);
+  }
+  return canvas;
+}
+
+let previewTimer = null;
+function renderPreviewComposite() {
+  if (!resultImg) return;
+  const gen = ++previewGen;
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(async () => {
+    try {
+      const canvas = buildCompositeCanvas(false, 1024);
+      const blob = await canvasBlob(canvas, 'image/png');
+      zeroCanvas(canvas);
+      if (!blob || gen !== previewGen) return;
+      const url = URL.createObjectURL(blob);
+      if (previewCompositeUrl) URL.revokeObjectURL(previewCompositeUrl);
+      previewCompositeUrl = url;
+      els.afterImg.src = url;
+      els.afterImg.classList.toggle('checker', chosenBg === 'transparent');
+    } catch (e) { console.warn('preview composite failed:', e); }
+  }, 60);
+}
+
+async function compositeBlob(format) {
+  const preset = RESIZE_PRESETS[resizePreset];
+  if (format === 'image/png' && chosenBg === 'transparent' && !shadowOn && !preset) {
+    return resultBlob;
+  }
+  const canvas = buildCompositeCanvas(format === 'image/jpeg', 0);
   const blob = await new Promise((r) => canvas.toBlob(r, format, 0.92));
-  canvas.width = 0; canvas.height = 0;
+  zeroCanvas(canvas);
+  if (!blob) throw new Error('Could not create the download file.');
   return blob;
 }
 
 async function download(format, ext) {
+  if (downloading || !resultBlob) return;
+  downloading = true;
+  els.dlPng.disabled = true;
+  els.dlJpg.disabled = true;
+  els.dlPng.setAttribute('aria-busy', 'true');
   try {
     const blob = await compositeBlob(format);
+    if (!blob) throw new Error('Could not create the download file.');
+    const preset = RESIZE_PRESETS[resizePreset];
+    const suffix = preset ? `-${preset.w}x${preset.h}` : '';
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `${baseName}-no-background.${ext}`;
+    a.download = `${sanitizeName(baseName)}-no-background${suffix}.${ext}`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -463,13 +1585,21 @@ async function download(format, ext) {
   } catch (err) {
     console.error(err);
     showError('Download failed. Please try again.', false);
+  } finally {
+    downloading = false;
+    els.dlPng.disabled = false;
+    els.dlJpg.disabled = false;
+    els.dlPng.removeAttribute('aria-busy');
   }
 }
 els.dlPng.addEventListener('click', () => download('image/png', 'png'));
 els.dlJpg.addEventListener('click', () => download('image/jpeg', 'jpg'));
 els.againBtn.addEventListener('click', () => {
+  fileGen++;
   clearError();
+  clearCustomBg();
   releaseResult();
+  clearPending();
   show('upload');
 });
 
@@ -479,13 +1609,17 @@ els.againBtn.addEventListener('click', () => {
   if (!box) return;
   const wrap = $('demoBeforeWrap'), handle = $('demoHandle'), img = $('demoBeforeImg');
   const sync = () => { img.style.width = box.clientWidth + 'px'; };
-  const set = (pct) => {
-    pct = Math.min(100, Math.max(0, pct));
+  let pct = 50;
+  const set = (p) => {
+    pct = Math.min(100, Math.max(0, p));
     wrap.style.width = pct + '%';
     handle.style.left = pct + '%';
+    box.setAttribute('aria-valuenow', String(Math.round(pct)));
+    box.setAttribute('aria-valuetext', `${Math.round(pct)}% before`);
   };
   sync(); set(50);
   window.addEventListener('resize', sync);
+  box.addEventListener('keydown', (e) => sliderKeys(e, () => pct, set));
   let down = false, touched = false;
   const fromEvent = (e) => {
     const r = box.getBoundingClientRect();
@@ -510,3 +1644,6 @@ els.againBtn.addEventListener('click', () => {
     requestAnimationFrame(tick);
   }
 })();
+
+updateRerunBtn();
+updateResizeNote();

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f5f5f7">
 <title>FreeBgRemover — Free AI Background Remover Online | Transparent PNG</title>
 <meta name="description" content="Remove image backgrounds free with AI, right in your browser. No upload, no sign-up, no watermark. Download transparent PNG or add a new background color instantly.">
 <meta name="keywords" content="background remover, remove background, transparent png, ai background remover, free background remover, cut out image">
@@ -11,8 +12,13 @@
 <meta property="og:title" content="FreeBgRemover — Free AI Background Remover">
 <meta property="og:description" content="Remove backgrounds in seconds, 100% in your browser. Your photos never leave your device. Free, no sign-up, no watermark.">
 <meta property="og:url" content="https://freebgremover-bcga.onrender.com/">
-<meta property="og:image" content="https://freebgremover-bcga.onrender.com/demo-before.jpg">
+<meta property="og:image" content="https://freebgremover-bcga.onrender.com/demo-after.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="900">
+<meta property="og:image:alt" content="Product photo with its background removed by FreeBgRemover, shown on a transparent checkerboard">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://freebgremover-bcga.onrender.com/demo-after.png">
+<meta name="twitter:image:alt" content="Product photo with its background removed by FreeBgRemover, shown on a transparent checkerboard">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%237c3aed'/%3E%3Cstop offset='1' stop-color='%230071e3'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='100' height='100' rx='24' fill='url(%23g)'/%3E%3Ccircle cx='50' cy='38' r='17' fill='white'/%3E%3Cpath d='M18 86c6-20 18-29 32-29s26 9 32 29z' fill='white'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="styles.css">
 <script type="application/ld+json">
@@ -22,12 +28,19 @@
 {"@context":"https://schema.org","@type":"FAQPage","mainEntity":[
 {"@type":"Question","name":"Is this background remover really free?","acceptedAnswer":{"@type":"Answer","text":"Yes. It is completely free with no sign-up, no watermark and no limit, because the AI runs on your own device instead of a paid server."}},
 {"@type":"Question","name":"Are my photos uploaded to a server?","acceptedAnswer":{"@type":"Answer","text":"No. Your image is processed entirely inside your browser and never leaves your device."}},
-{"@type":"Question","name":"Why does the first image take longer?","acceptedAnswer":{"@type":"Answer","text":"The first time, your browser downloads the AI model (about 50 MB). After that it is cached, so every next image is processed in seconds, even offline."}},
-{"@type":"Question","name":"What formats can I download?","acceptedAnswer":{"@type":"Answer","text":"Transparent PNG, PNG with a new background color or gradient, or JPG."}}
+{"@type":"Question","name":"Why does the first image take longer?","acceptedAnswer":{"@type":"Answer","text":"The first time, your browser downloads the AI model once (Fast ≈57 MB, Best ≈100 MB). After that it is cached, so every next image is processed in seconds, even offline."}},
+{"@type":"Question","name":"What formats can I download?","acceptedAnswer":{"@type":"Answer","text":"Transparent PNG, PNG with a new background color, gradient, blurred original or your own image, or JPG — at the original size or a resize preset."}},
+{"@type":"Question","name":"Which images work best?","acceptedAnswer":{"@type":"Answer","text":"Clear subjects — people, products, animals, cars. Images over 2048 px are scaled down automatically to keep your browser fast."}}
 ]}
 </script>
 </head>
 <body>
+<div class="drop-overlay" id="dropOverlay" hidden aria-hidden="true">
+  <div class="drop-overlay-card">
+    <span class="dz-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V5"/><path d="m7 9.5 5-5 5 5"/><path d="M4 17v1.5A2.5 2.5 0 0 0 6.5 21h11A2.5 2.5 0 0 0 20 18.5V17"/></svg></span>
+    <p>Drop image to remove its background</p>
+  </div>
+</div>
 <header class="nav">
   <div class="nav-inner">
     <a class="logo" href="./">
@@ -59,6 +72,7 @@
     <!-- Tool card -->
     <div class="card tool-card" id="toolCard">
       <div id="uploadStep">
+        <noscript><p class="noscript-msg">This background remover runs entirely in your browser and needs JavaScript. Please enable JavaScript, then reload this page.</p></noscript>
         <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="Upload an image">
           <span class="dz-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V5"/><path d="m7 9.5 5-5 5 5"/><path d="M4 17v1.5A2.5 2.5 0 0 0 6.5 21h11A2.5 2.5 0 0 0 20 18.5V17"/></svg>
@@ -66,9 +80,9 @@
           <p class="dz-title">Drop your image here</p>
           <p class="dz-sub">or paste with Ctrl+V</p>
           <button class="btn btn-primary" id="browseBtn" type="button">Choose Image</button>
-          <p class="dz-note">JPG · PNG · WebP — processed on your device</p>
+          <p class="dz-note">JPG · PNG · WebP · HEIC — processed on your device</p>
         </div>
-        <input type="file" id="fileInput" accept="image/*" hidden>
+        <input type="file" id="fileInput" accept="image/*,.heic,.heif" hidden>
 
         <div class="tool-row">
           <button class="btn btn-soft" id="sampleBtn" type="button">Try a sample</button>
@@ -77,17 +91,33 @@
             <label><input type="radio" name="quality" value="medium"><span>Best</span></label>
           </div>
         </div>
-        <p class="fineprint">First use downloads the AI model once (Fast ≈50 MB · Best ≈95 MB). After that, every image takes seconds.</p>
-        <p class="ai-status" id="aiStatus" hidden></p>
+        <p class="fineprint">First use downloads the AI model once (Fast ≈57 MB · Best ≈100 MB). After that, every image takes seconds.</p>
+        <p class="ai-status" id="aiStatus" role="status" aria-live="polite" hidden></p>
+      </div>
+
+      <div id="previewStep" hidden>
+        <div class="preview-wrap"><img id="previewImg" alt="Selected image preview"></div>
+        <p class="preview-meta" id="previewMeta"></p>
+        <div class="preview-quality">
+          <span class="preview-quality-label" id="previewQualityLabel">Quality</span>
+          <div class="segmented" role="radiogroup" aria-labelledby="previewQualityLabel">
+            <label><input type="radio" name="qualityPreview" value="small" checked><span>Fast</span></label>
+            <label><input type="radio" name="qualityPreview" value="medium"><span>Best</span></label>
+          </div>
+        </div>
+        <p class="fineprint">Fast ≈57 MB once · Best ≈100 MB once, finer edges.</p>
+        <p class="ai-status" id="aiStatusPreview" role="status" aria-live="polite" hidden></p>
+        <button class="btn btn-primary btn-remove" id="removeBtn" type="button">Remove Background</button>
+        <button class="btn btn-text" id="changeBtn" type="button">Choose a different image</button>
       </div>
 
       <div id="progressStep" hidden>
         <div class="progress-head">
           <span class="spinner" aria-hidden="true"></span>
-          <p class="progress-label" id="progressLabel">Reading image…</p>
+          <p class="progress-label" id="progressLabel" aria-live="polite">Reading image…</p>
           <span class="elapsed" id="elapsed"></span>
         </div>
-        <div class="progress-track"><div class="progress-bar" id="progressBar"></div></div>
+        <div class="progress-track" id="progressTrack" role="progressbar" aria-label="Background removal progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="progress-bar" id="progressBar"></div></div>
         <p class="progress-pct" id="progressPct"></p>
         <ol class="stage-list" id="stageList"></ol>
         <p class="fineprint center" id="progressNote">First time only: the AI model downloads to your browser, then works offline.</p>
@@ -99,9 +129,9 @@
           <span class="badge">Done</span>
         </div>
         <p class="size-line" id="sizeLine"></p>
-        <div class="compare" id="compare">
-          <img id="afterImg" class="compare-after checker" alt="Image with background removed">
-          <div class="compare-before-wrap" id="beforeWrap"><img id="beforeImg" class="compare-before" alt="Original image"></div>
+        <div class="compare" id="compare" role="slider" tabindex="0" aria-label="Before and after comparison slider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-valuetext="50% before">
+          <img id="afterImg" class="compare-after checker" alt="Image with background removed" draggable="false">
+          <div class="compare-before-wrap" id="beforeWrap"><img id="beforeImg" class="compare-before" alt="Original image" draggable="false"></div>
           <div class="compare-handle" id="compareHandle" aria-hidden="true"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m8.5 7-4 5 4 5"/><path d="m15.5 7 4 5-4 5"/></svg></span></div>
           <span class="compare-tag tag-before">Before</span>
           <span class="compare-tag tag-after">After</span>
@@ -109,25 +139,53 @@
 
         <h3 class="opt-title">Background</h3>
         <div class="bg-options" id="bgOptions">
-          <button type="button" class="swatch selected checker" data-bg="transparent" title="Transparent" aria-label="Transparent background"></button>
-          <button type="button" class="swatch" data-bg="#ffffff" style="background:#ffffff" title="White" aria-label="White background"></button>
-          <button type="button" class="swatch" data-bg="#000000" style="background:#000000" title="Black" aria-label="Black background"></button>
-          <button type="button" class="swatch" data-bg="gradient:violet" style="background:linear-gradient(135deg,#7c3aed,#0071e3)" title="Violet gradient" aria-label="Violet gradient background"></button>
-          <button type="button" class="swatch" data-bg="gradient:sunset" style="background:linear-gradient(135deg,#f59e0b,#ef4444,#ec4899)" title="Sunset gradient" aria-label="Sunset gradient background"></button>
-          <button type="button" class="swatch" data-bg="gradient:ocean" style="background:linear-gradient(135deg,#06b6d4,#0071e3)" title="Ocean gradient" aria-label="Ocean gradient background"></button>
-          <label class="swatch swatch-custom" title="Custom color" aria-label="Custom background color">
-            <input type="color" id="customColor" value="#22c55e"><span aria-hidden="true">+</span>
+          <button type="button" class="swatch selected checker" data-bg="transparent" title="Transparent" aria-label="Transparent background" aria-pressed="true"></button>
+          <button type="button" class="swatch" data-bg="#ffffff" style="background:#ffffff" title="White" aria-label="White background" aria-pressed="false"></button>
+          <button type="button" class="swatch" data-bg="#000000" style="background:#000000" title="Black" aria-label="Black background" aria-pressed="false"></button>
+          <button type="button" class="swatch" data-bg="gradient:violet" style="background:linear-gradient(135deg,#7c3aed,#0071e3)" title="Violet gradient" aria-label="Violet gradient background" aria-pressed="false"></button>
+          <button type="button" class="swatch" data-bg="gradient:sunset" style="background:linear-gradient(135deg,#f59e0b,#ef4444,#ec4899)" title="Sunset gradient" aria-label="Sunset gradient background" aria-pressed="false"></button>
+          <button type="button" class="swatch" data-bg="gradient:ocean" style="background:linear-gradient(135deg,#06b6d4,#0071e3)" title="Ocean gradient" aria-label="Ocean gradient background" aria-pressed="false"></button>
+          <button type="button" class="swatch swatch-blur" data-bg="blur" title="Blur original background" aria-label="Blur original background" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="7" opacity=".45"/><circle cx="12" cy="12" r="10" opacity=".2"/></svg></button>
+          <label class="swatch swatch-image" id="bgImageWrap" title="Use your own background image">
+            <input type="file" id="bgImageInput" accept="image/*,.heic,.heif" aria-label="Choose a background image">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6" fill="currentColor" stroke="none"/><path d="m5 17.5 4.5-4.5 3 3L16 12.5l3 3"/></svg>
+          </label>
+          <label class="swatch swatch-custom" id="customColorWrap" title="Custom color">
+            <input type="color" id="customColor" value="#22c55e" aria-label="Choose a custom background color"><span aria-hidden="true">+</span>
           </label>
         </div>
+        <div class="blur-row" id="blurRow" hidden>
+          <label for="blurRange">Blur strength <b id="blurVal">18</b></label>
+          <input type="range" id="blurRange" min="4" max="40" step="1" value="18">
+        </div>
+
+        <div class="opt-row">
+          <span class="opt-row-label" id="shadowLabel">Product shadow</span>
+          <label class="switch">
+            <input type="checkbox" id="shadowToggle" aria-labelledby="shadowLabel">
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+          </label>
+        </div>
+
+        <h3 class="opt-title">Size</h3>
+        <div class="preset-options" id="resizeOptions" role="group" aria-label="Download size preset">
+          <button type="button" class="preset-chip selected" data-preset="original" aria-pressed="true">Original</button>
+          <button type="button" class="preset-chip" data-preset="square" aria-pressed="false">Square 1080</button>
+          <button type="button" class="preset-chip" data-preset="instagram" aria-pressed="false">Instagram 1080×1350</button>
+          <button type="button" class="preset-chip" data-preset="story" aria-pressed="false">Story 1080×1920</button>
+          <button type="button" class="preset-chip" data-preset="profile" aria-pressed="false">Profile 512</button>
+        </div>
+        <p class="resize-note" id="resizeNote">Download size: original, no trimming.</p>
 
         <div class="download-row">
           <button class="btn btn-primary btn-download" id="downloadPngBtn" type="button">Download PNG</button>
           <button class="btn btn-soft btn-download" id="downloadJpgBtn" type="button">Download JPG</button>
         </div>
+        <button class="btn btn-text" id="rerunBtn" type="button">Re-run with Best quality</button>
         <button class="btn btn-text" id="againBtn" type="button">Remove background from another image</button>
       </div>
 
-      <div class="error" id="errorBox" hidden>
+      <div class="error" id="errorBox" role="alert" aria-live="assertive" hidden>
         <p id="errorText"></p>
         <button class="btn btn-primary btn-retry" id="retryBtn" type="button">Retry</button>
       </div>
@@ -135,7 +193,7 @@
 
     <!-- Before / after showcase -->
     <figure class="card showcase">
-      <div class="compare demo-compare" id="demoCompare" aria-label="Before and after example. Drag to compare.">
+      <div class="compare demo-compare" id="demoCompare" role="slider" tabindex="0" aria-label="Before and after example comparison slider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
         <img class="compare-after checker" src="demo-after.png" alt="Product photo with background removed" draggable="false">
         <div class="compare-before-wrap" id="demoBeforeWrap"><img class="compare-before" id="demoBeforeImg" src="demo-before.jpg" alt="Original product photo" draggable="false"></div>
         <div class="compare-handle" id="demoHandle" aria-hidden="true"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m8.5 7-4 5 4 5"/><path d="m15.5 7 4 5-4 5"/></svg></span></div>
@@ -146,7 +204,35 @@
     </figure>
   </section>
 
-  <section class="features" aria-label="Why FreeBgRemover">
+  <section class="usecases" aria-labelledby="usecasesHeading">
+    <h2 class="section-heading" id="usecasesHeading">What you can make</h2>
+    <p class="trust-line">Free HD · No sign-up · No watermark · Commercial use OK</p>
+    <div class="usecase-grid">
+      <article class="card usecase">
+        <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5 12 4l8 4.5v7L12 20l-8-4.5z"/><path d="M4 8.5 12 13l8-4.5M12 13v7"/></svg></span>
+        <h3>Product photos</h3>
+        <p>Clean white or transparent listings for your shop, with a soft shadow.</p>
+      </article>
+      <article class="card usecase">
+        <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.5" r="3.6"/><path d="M4.5 20c1.4-4.4 4.1-6.4 7.5-6.4s6.1 2 7.5 6.4"/></svg></span>
+        <h3>Profile pictures</h3>
+        <p>Cut out your portrait, add any color, export circle-safe 512.</p>
+      </article>
+      <article class="card usecase">
+        <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 20 8v8l-8 4.5L4 16V8z"/><circle cx="12" cy="12" r="3"/></svg></span>
+        <h3>Logos</h3>
+        <p>Remove the box around your logo and use it anywhere.</p>
+      </article>
+      <article class="card usecase">
+        <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 12h16M12 4v16" opacity=".45"/></svg></span>
+        <h3>Transparent PNG</h3>
+        <p>Full-quality cutouts for designs, stickers and slides.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="features" aria-labelledby="featuresHeading">
+    <h2 class="section-heading" id="featuresHeading">Why <span data-brand>FreeBgRemover</span></h2>
     <article class="card feature">
       <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg></span>
       <h3>100% private</h3>
@@ -176,11 +262,11 @@
   <section id="faq" class="section">
     <h2>Questions</h2>
     <div class="faq-list">
-      <details class="card faq"><summary>Is it really free?</summary><p>Yes — no sign-up, no watermark, no limit. The AI runs on your device, so there is no server cost to pass on.</p></details>
-      <details class="card faq"><summary>Are my photos uploaded?</summary><p>No. Processing happens entirely in your browser. Your image never leaves your device.</p></details>
-      <details class="card faq"><summary>Why is the first image slower?</summary><p>Your browser downloads the AI model once (Fast ≈50 MB, Best ≈95 MB). It is cached after that, so every next image takes seconds.</p></details>
-      <details class="card faq"><summary>What can I download?</summary><p>Transparent PNG, PNG with a color or gradient background, or JPG — at the original size.</p></details>
-      <details class="card faq"><summary>Which images work best?</summary><p>Clear subjects — people, products, animals, cars. Images over 2560 px are scaled down automatically to keep your browser fast.</p></details>
+      <details class="card faq"><summary>Is this background remover really free?</summary><p>Yes. It is completely free with no sign-up, no watermark and no limit, because the AI runs on your own device instead of a paid server.</p></details>
+      <details class="card faq"><summary>Are my photos uploaded to a server?</summary><p>No. Your image is processed entirely inside your browser and never leaves your device.</p></details>
+      <details class="card faq"><summary>Why does the first image take longer?</summary><p>The first time, your browser downloads the AI model once (Fast ≈57 MB, Best ≈100 MB). After that it is cached, so every next image is processed in seconds, even offline.</p></details>
+      <details class="card faq"><summary>What formats can I download?</summary><p>Transparent PNG, PNG with a new background color, gradient, blurred original or your own image, or JPG — at the original size or a resize preset.</p></details>
+      <details class="card faq"><summary>Which images work best?</summary><p>Clear subjects — people, products, animals, cars. Images over 2048 px are scaled down automatically to keep your browser fast.</p></details>
     </div>
   </section>
 </main>

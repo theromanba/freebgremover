@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Replace freebgremover.example.com with the real domain before launch -->
+<!-- Update these URLs if a custom domain is added -->
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://freebgremover.example.com/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>
-  <url><loc>https://freebgremover.example.com/about.html</loc><priority>0.5</priority></url>
-  <url><loc>https://freebgremover.example.com/contact.html</loc><priority>0.5</priority></url>
-  <url><loc>https://freebgremover.example.com/privacy.html</loc><priority>0.3</priority></url>
-  <url><loc>https://freebgremover.example.com/terms.html</loc><priority>0.3</priority></url>
+  <url><loc>https://freebgremover-bcga.onrender.com/</loc><lastmod>2026-12-09</lastmod><changefreq>weekly</changefreq><priority>1.0</priority></url>
+  <url><loc>https://freebgremover-bcga.onrender.com/remove-bg-alternative.html</loc><lastmod>2026-12-09</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://freebgremover-bcga.onrender.com/about.html</loc><lastmod>2026-12-09</lastmod><priority>0.5</priority></url>
+  <url><loc>https://freebgremover-bcga.onrender.com/contact.html</loc><lastmod>2026-12-09</lastmod><priority>0.5</priority></url>
+  <url><loc>https://freebgremover-bcga.onrender.com/privacy.html</loc><lastmod>2026-12-09</lastmod><priority>0.3</priority></url>
+  <url><loc>https://freebgremover-bcga.onrender.com/terms.html</loc><lastmod>2026-12-09</lastmod><priority>0.3</priority></url>
 </urlset>

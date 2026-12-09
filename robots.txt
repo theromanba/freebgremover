@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://freebgremover.example.com/sitemap.xml
+Sitemap: https://freebgremover-bcga.onrender.com/sitemap.xml

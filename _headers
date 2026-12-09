@@ -1,0 +1,55 @@
+# FreeBgRemover — Cloudflare Pages headers.
+# (render.yaml stays as the Render fallback; this file is Pages-only.)
+#
+# How Cloudflare Pages applies this file: EVERY matching rule applies.
+# When the same header is set by more than one matching rule, the LAST
+# matching rule's value wins. That is why the exact-path no-cache rules
+# for the four mutable model files are listed AFTER the /model/* rule.
+# VERIFY after first deploy (the real proof):
+#   curl -I https://<pages-domain>/model/resources.json   -> no-cache
+#   curl -I https://<pages-domain>/model/lib.mjs          -> no-cache
+#   curl -I https://<pages-domain>/model/<a-chunk-file>   -> immutable
+#   curl -I https://<pages-domain>/app.js                 -> no-cache
+# If a mutable file ever comes back immutable, detach it explicitly
+# (e.g. a "! Cache-Control" line in its rule before setting no-cache)
+# or move the mutable files out of model/ — do not ship it broken.
+
+# Security headers on everything (mirrors render.yaml).
+# CSP is report-only for now: heic2any needs eval, ONNX Runtime needs
+# wasm-unsafe-eval, and future ad code will need extra sources.
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
+  X-Frame-Options: SAMEORIGIN
+  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob:; worker-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'
+
+# Model chunks are content-addressed (SHA-256 names) and never change.
+/model/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Mutable model files: exact rules AFTER /model/* so no-cache wins.
+/model/resources.json
+  Cache-Control: no-cache
+/model/lib.mjs
+  Cache-Control: no-cache
+/model/ort.mjs
+  Cache-Control: no-cache
+/model/heic2any.min.js
+  Cache-Control: no-cache
+
+# HTML / app code: always revalidate so fixes reach users immediately.
+/
+  Cache-Control: no-cache
+/*.html
+  Cache-Control: no-cache
+/app.js
+  Cache-Control: no-cache
+/styles.css
+  Cache-Control: no-cache
+
+# Demo images: cache a day, revalidate in background.
+/demo-before.jpg
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+/demo-after.png
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
