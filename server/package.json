@@ -11,7 +11,8 @@
   "name": "freebgremover-api",
   "private": true,
   "scripts": {
-    "start": "node --max-old-space-size=256 server.js"
+    "start": "node --max-old-space-size=256 server.js",
+    "postinstall": "node scripts/prune.js"
   },
   "version": "1.0.0"
 }
