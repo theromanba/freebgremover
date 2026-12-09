@@ -298,3 +298,42 @@ async function download(format, ext) {
 els.dlPng.addEventListener('click', () => download('image/png', 'png'));
 els.dlJpg.addEventListener('click', () => download('image/jpeg', 'jpg'));
 els.againBtn.addEventListener('click', () => { clearError(); show('upload'); });
+
+// ---------- hero demo before/after slider ----------
+(function demoSlider() {
+  const box = $('demoCompare');
+  if (!box) return;
+  const wrap = $('demoBeforeWrap'), handle = $('demoHandle'), img = $('demoBeforeImg');
+  const sync = () => { img.style.width = box.clientWidth + 'px'; };
+  const set = (pct) => {
+    pct = Math.min(100, Math.max(0, pct));
+    wrap.style.width = pct + '%';
+    handle.style.left = pct + '%';
+  };
+  sync(); set(50);
+  window.addEventListener('resize', sync);
+  let down = false, touched = false;
+  const fromEvent = (e) => {
+    const r = box.getBoundingClientRect();
+    set(((e.clientX - r.left) / r.width) * 100);
+  };
+  box.addEventListener('pointerdown', (e) => {
+    down = true; touched = true;
+    box.setPointerCapture(e.pointerId); fromEvent(e);
+  });
+  box.addEventListener('pointermove', (e) => { if (down) fromEvent(e); });
+  ['pointerup', 'pointercancel'].forEach((ev) =>
+    box.addEventListener(ev, () => { down = false; }));
+  // Gentle intro sweep so visitors instantly see the effect (stops on touch).
+  if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const t0 = performance.now();
+    const tick = (t) => {
+      if (touched) return;
+      const p = (t - t0) / 2600;
+      if (p >= 1) { set(50); return; }
+      set(50 + Math.sin(p * Math.PI * 2) * 26 * (1 - p));
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+})();
