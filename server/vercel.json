@@ -1,1 +1,1 @@
-{"functions":{"api/remove.js":{"includeFiles":"u2netp.onnx","maxDuration":60,"memory":2048}}}
+{"functions": {"api/remove.js": {"includeFiles": "{u2netp.onnx,lib/**}", "maxDuration": 60, "memory": 2048}}}
