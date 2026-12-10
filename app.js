@@ -19,8 +19,15 @@ const MAX_FILE_MB = 30;
 const MAX_PIXELS = 50 * 1000 * 1000; // reject >~50MP before decode blowup
 // Known first-download totals (model + runtime) for honest, monotonic %.
 const DOWNLOAD_BYTES = { small: Math.round(16.6 * 1024 * 1024), medium: Math.round(100.5 * 1024 * 1024) };
-const API_URL = 'https://freebgremover-one.vercel.app/api/remove';
-const HEALTH_URL = 'https://freebgremover-one.vercel.app/api/health';
+// Primary API route is the Render proxy (onrender.com loads fine on
+// networks/ISPs where vercel.app is unreachable — user device, 4G).
+// Direct Vercel stays as fallback if the proxy itself fails.
+const API_ENDPOINTS = [
+  { remove: 'https://freebgremover-api.onrender.com/remove', health: 'https://freebgremover-api.onrender.com/health' },
+  { remove: 'https://freebgremover-one.vercel.app/api/remove', health: 'https://freebgremover-one.vercel.app/api/health' },
+];
+const API_URL = API_ENDPOINTS[0].remove;
+const HEALTH_URL = API_ENDPOINTS[0].health;
 const SERVER_DIRECT_MAX = Math.floor(3.8 * 1024 * 1024); // Vercel 4.5MB payload cap
 
 const $ = (id) => document.getElementById(id);
@@ -118,7 +125,7 @@ function warmServer(force) {
   const now = Date.now();
   if (!force && now - lastWarmAt < 15000) return;
   lastWarmAt = now;
-  fetch(HEALTH_URL, { cache: 'no-store', keepalive: true }).catch(() => {});
+  API_ENDPOINTS.forEach((ep) => fetch(ep.health, { cache: 'no-store', keepalive: true }).catch(() => {}));
 }
 
 function show(step) {
@@ -750,12 +757,15 @@ async function decodeSource(blob, attempt) {
   throw lastErr || new Error('decode failed');
 }
 
-// Preview thumbnail: decode DOWNSCALED (<=800px) so large photos don't
-// blow phone memory / fail full-res decode (root cause of the recurring
-// 'Preview unavailable' with only a filename). Fallbacks: bitmap-resize
-// -> img objectURL -> heic2any conversion -> objectURL. Never hides the
-// preview silently: total failure is said in the meta line.
-async function makePreviewThumb(blob, allowHeic = true) {
+// Preview, bulletproof order (device bug: broken-image icon + alt text
+// showed when the bitmap-resize/canvas chain failed on his Chrome):
+//   1. plain objectURL <img> (no bitmap, no canvas) — simplest path
+//   2. bitmap downscale thumbnail (resize options, then plain bitmap)
+//   3. heic2any conversion, then plain objectURL / thumbnail again
+// The visible <img> NEVER gets a src until an off-DOM preload of that
+// exact URL has loaded successfully, stays hidden until then, and has
+// alt='' so no alt text can ever render.
+async function makePreviewThumb(blob) {
   const drawThumb = async (source, w, h) => {
     const scale = Math.min(1, 800 / Math.max(w, h));
     const c = document.createElement('canvas');
@@ -766,58 +776,72 @@ async function makePreviewThumb(blob, allowHeic = true) {
     zeroCanvas(c);
     return out;
   };
-  if ('createImageBitmap' in window) {
+  if (!('createImageBitmap' in window)) return null;
+  for (const opts of [{ resizeWidth: 800, resizeQuality: 'medium' }, undefined]) {
     try {
-      const bmp = await createImageBitmap(blob, { resizeWidth: 800, resizeQuality: 'medium' });
-      try { const t = await drawThumb(bmp, bmp.width, bmp.height); if (t) return t; }
-      finally { if (bmp.close) bmp.close(); }
-    } catch (e) { console.warn('preview bitmap-resize failed:', e); }
-    try {
-      const bmp = await createImageBitmap(blob);
+      const bmp = opts ? await createImageBitmap(blob, opts) : await createImageBitmap(blob);
       try { const t = await drawThumb(bmp, bmp.width, bmp.height); if (t) return t; }
       finally { if (bmp.close) bmp.close(); }
     } catch (e) { console.warn('preview bitmap failed:', e); }
   }
-  try {
-    const url = URL.createObjectURL(blob);
-    try {
-      const img = await loadImage(url);
-      const t = await drawThumb(img, img.naturalWidth, img.naturalHeight);
-      if (t) return t;
-    } finally { URL.revokeObjectURL(url); }
-  } catch (e) { console.warn('preview img failed:', e); }
-  if (allowHeic) {
-    try {
-      const converted = await convertHeic(blob);
-      return await makePreviewThumb(converted, false);
-    } catch (e) { console.warn('preview heic fallback failed:', e); }
-  }
   return null;
 }
-async function attachPreview(blob, gen) {
-  const thumb = await makePreviewThumb(blob).catch(() => null);
-  if (gen !== fileGen) return;
-  if (previewUrl) URL.revokeObjectURL(previewUrl);
-  previewUrl = URL.createObjectURL(thumb || blob);
-  els.previewImg.hidden = false;
-  els.previewImg.src = previewUrl;
-  if (!thumb) {
-    // Last resort object URL may still render; if it errors, say so in
-    // the meta line instead of silently hiding the image.
-    els.previewImg.onerror = () => {
-      if (gen !== fileGen) return;
-      els.previewImg.hidden = true;
-      if (!/Preview unavailable/.test(els.previewMeta.textContent)) {
-        els.previewMeta.textContent += ' · Preview unavailable — tap Remove Background';
-      }
+// Preload off-DOM; only swap into the visible img after a real load.
+function tryShowPreview(candidate, gen) {
+  return new Promise((resolve) => {
+    if (!candidate) { resolve(false); return; }
+    const url = URL.createObjectURL(candidate);
+    const probe = new Image();
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return; settled = true;
+      clearTimeout(timer);
+      if (ok && gen === fileGen && probe.naturalWidth > 0) {
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        previewUrl = url;
+        els.previewImg.alt = '';
+        els.previewImg.onerror = null;
+        els.previewImg.src = url;
+        els.previewImg.hidden = false;
+        resolve(true);
+      } else { URL.revokeObjectURL(url); resolve(false); }
     };
-  } else els.previewImg.onerror = null;
+    const timer = setTimeout(() => done(false), 10000);
+    probe.onload = () => done(true);
+    probe.onerror = () => done(false);
+    probe.src = url;
+  });
+}
+async function attachPreview(blob, gen) {
+  // Hide immediately: no stale/broken image or alt text while trying.
+  els.previewImg.hidden = true;
+  els.previewImg.alt = '';
+  els.previewImg.onerror = null;
+  els.previewImg.removeAttribute('src');
+  if (await tryShowPreview(blob, gen)) return;                    // 1 plain
+  if (gen !== fileGen) return;
+  const thumb = await makePreviewThumb(blob).catch(() => null);   // 2 bitmap
+  if (thumb && await tryShowPreview(thumb, gen)) return;
+  if (gen !== fileGen) return;
+  try {                                                            // 3 HEIC
+    const converted = await convertHeic(blob);
+    if (gen !== fileGen) return;
+    if (await tryShowPreview(converted, gen)) return;
+    const cThumb = await makePreviewThumb(converted).catch(() => null);
+    if (cThumb && await tryShowPreview(cThumb, gen)) return;
+  } catch (e) { console.warn('preview heic fallback failed:', e); }
+  if (gen !== fileGen) return;
+  els.previewImg.hidden = true; // total failure: said in meta, never broken icon
+  if (!/Preview unavailable/.test(els.previewMeta.textContent)) {
+    els.previewMeta.textContent += ' · Preview unavailable — tap Remove Background';
+  }
 }
 function clearPending() {
   if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
   els.previewImg.onerror = null;
+  els.previewImg.alt = '';
   els.previewImg.removeAttribute('src');
-  els.previewImg.hidden = false;
+  els.previewImg.hidden = true;
   if (pending && pending.decoded) pending.decoded.close();
   pending = null;
 }
@@ -1260,11 +1284,14 @@ async function flipPass(preparedCanvas, removeBackground, q) {
 // with backoff on network/abort/5xx; 4xx (bad image) fails fast.
 async function fetchServer(body, contentType) {
   let lastErr = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  // Proxy first (reachable where vercel.app is not), direct Vercel as
+  // fallback, then proxy again once both have had a chance to wake.
+  const route = [API_ENDPOINTS[0], API_ENDPOINTS[1], API_ENDPOINTS[0]];
+  for (let attempt = 0; attempt < route.length; attempt++) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 60000);
     try {
-      const resp = await fetch(API_URL, {
+      const resp = await fetch(route[attempt].remove, {
         method: 'POST',
         headers: { 'Content-Type': contentType },
         body, signal: ctrl.signal,
@@ -1278,7 +1305,7 @@ async function fetchServer(body, contentType) {
       if (e && e.status && e.status < 500 && e.status !== 408 && e.status !== 429) throw e;
       lastErr = e;
     } finally { clearTimeout(timer); }
-    if (attempt < 2) {
+    if (attempt < route.length - 1) {
       console.warn('Server attempt failed, retrying:', lastErr);
       setStickyNote('Server waking up, retrying…');
       warmServer(true);
