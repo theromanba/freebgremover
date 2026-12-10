@@ -22,6 +22,7 @@ const DOWNLOAD_BYTES = { small: Math.round(16.6 * 1024 * 1024), medium: Math.rou
 const QUALITY_LABEL = { small: 'Fast', medium: 'Best' };
 const QUALITY_SIZE = { small: 'no download', medium: '≈100 MB' };
 const API_URL = 'https://freebgremover-one.vercel.app/api/remove';
+const SERVER_DIRECT_MAX = Math.floor(3.8 * 1024 * 1024); // Vercel 4.5MB payload cap
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -242,7 +243,7 @@ function startProgress(q) {
   els.progressBar.classList.remove('indeterminate');
   setBar(0);
   const ready = aiReadyFor(q);
-  els.progressNote.hidden = ready;
+  els.progressNote.hidden = ready || q === 'small';
   els.progressNote.textContent =
     `First time only: the ${QUALITY_LABEL[q]} AI model (${QUALITY_SIZE[q]}) downloads to your browser, then works offline.`;
   els.progressPct.textContent = '';
@@ -768,9 +769,11 @@ async function decodeSource(blob, attempt) {
   throw lastErr || new Error('decode failed');
 }
 
+els.previewImg.addEventListener('error', () => { if (previewUrl) els.previewImg.hidden = true; });
 function clearPending() {
   if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
   els.previewImg.removeAttribute('src');
+  els.previewImg.hidden = false;
   if (pending && pending.decoded) pending.decoded.close();
   pending = null;
 }
@@ -814,6 +817,20 @@ async function handleFile(file) {
   els.previewMeta.textContent = isHeic ? 'Converting HEIC photo…' : 'Loading preview…';
   show('preview');
   els.removeBtn.disabled = true;
+  // Fast + non-HEIC: never decode the original on-device first (device
+  // decode was failing for valid images). Preview is best-effort via
+  // object URL; processing posts the original file to the server.
+  if (!isHeic && getQuality() === 'small') {
+    pending = { file, sourceBlob: file, decoded: null, isHeic: false, decodeFailed: false };
+    previewUrl = URL.createObjectURL(file);
+    els.previewImg.hidden = false;
+    els.previewImg.src = previewUrl;
+    els.previewMeta.textContent =
+      `${file.name || 'Image'}${sniffed ? ` · ${sniffed.w} × ${sniffed.h}` : ''} · ${fmtBytes(file.size)}`;
+    els.removeBtn.disabled = false;
+    preloadAi(getQuality());
+    return;
+  }
   try {
     const sourceBlob = isHeic ? await convertHeic(file) : file;
     const decoded = await decodeSource(sourceBlob, decodeAttempt);
@@ -824,8 +841,9 @@ async function handleFile(file) {
       showError(tooLargeError(decoded.w, decoded.h).message, false);
       return;
     }
-    pending = { file, sourceBlob, decoded, isHeic };
+    pending = { file, sourceBlob, decoded, isHeic, decodeFailed: false };
     previewUrl = URL.createObjectURL(sourceBlob);
+    els.previewImg.hidden = false;
     els.previewImg.src = previewUrl;
     els.previewMeta.textContent =
       `${file.name || 'Image'} · ${decoded.w} × ${decoded.h} · ${fmtBytes(file.size)}` +
@@ -834,11 +852,17 @@ async function handleFile(file) {
     preloadAi(getQuality()); // intent is clear once a file is chosen
   } catch (err) {
     if (gen !== fileGen) return;
-    console.error('Preview decode failed:', err);
-    show('upload');
-    showError(isHeic
-      ? 'This HEIC photo could not be converted in your browser. Open it in your gallery, save/export it as JPG, then choose that JPG here.'
-      : 'Your browser could not open this image. It may be an unsupported format — try a JPG or PNG, or tap Retry to try another way.', true);
+    // Preview decode failure must not block processing: Fast posts the
+    // original to the server; keep name/size + Remove button available.
+    console.warn('Preview decode failed, continuing without preview:', err);
+    pending = { file, sourceBlob: file, decoded: null, isHeic, decodeFailed: true };
+    previewUrl = URL.createObjectURL(file);
+    els.previewImg.hidden = true;
+    els.previewImg.src = previewUrl;
+    els.previewMeta.textContent =
+      `${file.name || 'Image'} · ${fmtBytes(file.size)} · Preview unavailable — tap Remove Background`;
+    els.removeBtn.disabled = false;
+    preloadAi(getQuality());
   }
 }
 
@@ -1233,6 +1257,87 @@ async function serverRemove(preparedCanvas) {
   return png;
 }
 
+
+// Direct: POST the untouched original file. No on-device decode at all.
+async function serverRemoveDirect(blob) {
+  setStickyNote('Uploading photo to server…');
+  setStage('remove', 70);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 45000);
+  let resp;
+  try {
+    resp = await fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': blob.type || 'application/octet-stream' },
+      body: blob, signal: ctrl.signal,
+    });
+  } finally { clearTimeout(timer); }
+  if (!resp.ok) throw new Error('Server removal failed (' + resp.status + ')');
+  setStickyNote('Removing background on server…');
+  setStage('prepare', 92);
+  const webp = await resp.blob();
+  if (!webp || !webp.size) throw new Error('Server removal failed (empty result)');
+  return webp;
+}
+
+// Install a server WebP result. Decode only the (smaller) result; if even
+// that fails, still show the result step with a working download.
+async function installDirectResult(webp, isRerun) {
+  const newResultUrl = URL.createObjectURL(webp);
+  const newOriginalUrl = URL.createObjectURL(lastFile);
+  let newResultImg = null;
+  let blob = webp;
+  try {
+    newResultImg = await loadImage(newResultUrl);
+    // Convert to real PNG so Download PNG is honest; keep WebP if this fails.
+    const c = document.createElement('canvas');
+    c.width = newResultImg.naturalWidth; c.height = newResultImg.naturalHeight;
+    c.getContext('2d').drawImage(newResultImg, 0, 0);
+    const png = await canvasBlob(c, 'image/png');
+    zeroCanvas(c);
+    if (png) blob = png;
+  } catch (e) {
+    console.warn('Result decode failed; offering download anyway:', e);
+    newResultImg = null;
+  }
+  if (originalUrl) URL.revokeObjectURL(originalUrl);
+  if (originalImg && originalImg.tagName === 'CANVAS') zeroCanvas(originalImg);
+  if (resultUrl) URL.revokeObjectURL(resultUrl);
+  if (previewCompositeUrl) { URL.revokeObjectURL(previewCompositeUrl); previewCompositeUrl = null; }
+  previewGen++;
+  if (trimmedCache) { zeroCanvas(trimmedCache.canvas); trimmedCache = null; }
+  originalUrl = newOriginalUrl;
+  originalImg = null; // original was never decoded; blur bg falls back safely
+  resultBlob = blob;
+  resultUrl = blob === webp ? newResultUrl : URL.createObjectURL(blob);
+  if (blob !== webp) URL.revokeObjectURL(newResultUrl);
+  resultImg = newResultImg;
+  markAiReady('small');
+  finishProgress();
+  els.beforeImg.src = originalUrl;
+  els.afterImg.src = resultUrl;
+  setCompare(50);
+  if (!isRerun) {
+    shadowOn = false;
+    els.shadowToggle.checked = false;
+    setResizePreset('original');
+    selectBg('transparent');
+  } else {
+    selectBg(chosenBg);
+    updateResizeNote();
+  }
+  if (!newResultImg) els.afterImg.src = resultUrl;
+  updateRerunBtn();
+  resultMeta = newResultImg
+    ? { downscaled: false, srcW: newResultImg.naturalWidth, srcH: newResultImg.naturalHeight }
+    : null;
+  if (newResultImg) updateSizeLine();
+  else els.sizeLine.innerHTML = `<b>Background removed</b> · ${fmtBytes(resultBlob.size)} · tap Download`;
+  clearPending();
+  show('result');
+  requestAnimationFrame(syncBeforeWidth);
+}
+
 async function startProcessing() {
   if (busy || !lastFile) return;
   clearError();
@@ -1245,15 +1350,48 @@ async function startProcessing() {
   show('progress');
   startProgress(q);
   let prepared = null;
+  let directFailed = false;
   try {
+    // Fast + file fits payload cap: post original directly, zero decode.
+    if (q === 'small' && lastFile.size <= SERVER_DIRECT_MAX) {
+      const directHeic = pending ? pending.isHeic : await sniffHeic(lastFile);
+      if (!directHeic) {
+        try {
+          const webp = await serverRemoveDirect(lastFile);
+          await installDirectResult(webp, isRerun);
+          return;
+        } catch (directErr) {
+          console.warn('Direct server removal failed, trying on-device path:', directErr);
+          directFailed = true;
+          setStickyNote('Server busy — trying on your device…');
+          if (!pending || !pending.decoded) {
+            try {
+              const decoded0 = await decodeSource(lastFile, decodeAttempt);
+              pending = { file: lastFile, sourceBlob: lastFile, decoded: decoded0, isHeic: false, decodeFailed: false };
+            } catch (decErr) {
+              throw directErr; // honest server error, not a decode error
+            }
+          }
+        }
+      }
+    }
     // Re-decode on retry with the alternate path; first run reuses preview decode.
     let decoded = pending && pending.decoded;
     let sourceBlob = pending && pending.sourceBlob;
     if (!decoded) {
       const isHeic = await sniffHeic(lastFile);
       sourceBlob = isHeic ? await convertHeic(lastFile) : lastFile;
-      decoded = await decodeSource(sourceBlob, decodeAttempt);
-      pending = { file: lastFile, sourceBlob, decoded, isHeic };
+      try {
+        decoded = await decodeSource(sourceBlob, decodeAttempt);
+      } catch (decErr) {
+        if (q === 'small' && lastFile.size > SERVER_DIRECT_MAX) {
+          const err = new Error(`This image is ${fmtBytes(lastFile.size)} and your browser could not open it to shrink it for the server. Please choose a smaller copy of this image (under 3.8 MB).`);
+          err.code = 'TOO_BIG_DECODE';
+          throw err;
+        }
+        throw decErr;
+      }
+      pending = { file: lastFile, sourceBlob, decoded, isHeic, decodeFailed: false };
     }
     if (decoded.w * decoded.h > MAX_PIXELS) throw tooLargeError(decoded.w, decoded.h);
     prepared = prepareCanvas(decoded, MAX_SIDE);
@@ -1274,7 +1412,8 @@ async function startProcessing() {
     try {
       resetDownload(q);
       if (q === 'small') {
-        try { blob = await serverRemove(prepared.canvas); }
+        if (directFailed) blob = await u2netRemove(prepared.canvas);
+        else try { blob = await serverRemove(prepared.canvas); }
         catch (serverErr) {
           console.warn('Server removal failed, falling back to on-device:', serverErr);
           setStickyNote('Server busy — removing on your device instead…');
@@ -1388,7 +1527,7 @@ async function startProcessing() {
     }
     if (!resultBlob && originalUrl) { URL.revokeObjectURL(originalUrl); originalUrl = null; }
     if (resultBlob) show('result');               // re-run failed: old result intact
-    else if (previewUrl && err.code !== 'TOO_LARGE') { show('preview'); els.removeBtn.disabled = false; }
+    else if ((previewUrl || pending) && err.code !== 'TOO_LARGE') { show('preview'); els.removeBtn.disabled = false; }
     else show('upload');
     showError(friendlyError(err), err.code !== 'TOO_LARGE');
   } finally {
@@ -1398,7 +1537,7 @@ async function startProcessing() {
 }
 
 function friendlyError(err) {
-  if (err && (err.code === 'EMPTY' || err.code === 'TOO_LARGE')) return err.message;
+  if (err && (err.code === 'EMPTY' || err.code === 'TOO_LARGE' || err.code === 'TOO_BIG_DECODE')) return err.message;
   const m = String((err && err.message) || err || '');
   if (/heic/i.test(m)) {
     return 'This HEIC photo could not be converted in your browser. Open it in your gallery, save/export it as JPG, then choose that JPG here.';
@@ -1768,6 +1907,7 @@ function renderPreviewComposite() {
 }
 
 async function compositeBlob(format) {
+  if (!resultImg) return resultBlob; // result decode failed: raw download still works
   const preset = RESIZE_PRESETS[resizePreset];
   if (format === 'image/png' && chosenBg === 'transparent' && !shadowOn && !preset) {
     return resultBlob;
@@ -1790,9 +1930,10 @@ async function download(format, ext) {
     if (!blob) throw new Error('Could not create the download file.');
     const preset = RESIZE_PRESETS[resizePreset];
     const suffix = preset ? `-${preset.w}x${preset.h}` : '';
+    const realExt = blob.type === 'image/webp' ? 'webp' : ext;
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `${sanitizeName(baseName)}-no-background${suffix}.${ext}`;
+    a.download = `${sanitizeName(baseName)}-no-background${suffix}.${realExt}`;
     document.body.appendChild(a);
     a.click();
     a.remove();
