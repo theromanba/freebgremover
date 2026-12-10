@@ -1,0 +1,14 @@
+# FreeBgRemover
+> Free AI background remover online. Remove background from any image free in HD — no sign-up, no watermark, nothing to download. Download transparent PNG, or add white, color, gradient or blurred backgrounds. Images are processed securely on the server and not stored.
+
+## Tools
+- [Free AI Background Remover](https://freebgremover-bcga.onrender.com/): main tool — upload, remove background, download transparent PNG.
+- [Passport Photo Background Remover](https://freebgremover-bcga.onrender.com/passport-photo-background-remover.html): plain white background for passport, visa and ID photos.
+- [Product Photo Background Remover](https://freebgremover-bcga.onrender.com/product-photo-background-remover.html): white or transparent product images with soft shadow for online listings.
+- [Transparent PNG Maker](https://freebgremover-bcga.onrender.com/transparent-png-maker.html): JPG to transparent PNG cutouts for logos, stickers and designs.
+- [Free remove.bg Alternative](https://freebgremover-bcga.onrender.com/remove-bg-alternative.html): comparison of free background remover plans.
+
+## Facts
+- Price: free, no credits, no sign-up, no watermark, commercial use allowed.
+- Input: JPG, PNG, WebP, HEIC. Output: transparent PNG or JPG, up to 2048 px, resize presets included.
+- Privacy: images are processed on the server and not stored after the result is created.

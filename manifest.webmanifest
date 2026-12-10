@@ -1,0 +1,16 @@
+{
+  "name": "FreeBgRemover \u2014 Free AI Background Remover",
+  "short_name": "FreeBgRemover",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f5f5f7",
+  "theme_color": "#0071e3",
+  "description": "Free AI background remover online. Transparent PNG, no sign-up, no watermark.",
+  "icons": [
+    {
+      "src": "demo-after.png",
+      "sizes": "1200x900",
+      "type": "image/png"
+    }
+  ]
+}
