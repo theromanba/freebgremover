@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#f5f5f7">
 <title>FreeBgRemover — Free AI Background Remover Online | Transparent PNG</title>
-<meta name="description" content="Remove image backgrounds free with AI, right in your browser. No upload, no sign-up, no watermark. Download transparent PNG or add a new background color instantly.">
+<meta name="description" content="Remove image backgrounds free with AI. No sign-up, no watermark. Download transparent PNG or add a new background color instantly.">
 <meta name="keywords" content="background remover, remove background, transparent png, ai background remover, free background remover, cut out image">
 <link rel="canonical" href="https://freebgremover-bcga.onrender.com/">
 <meta property="og:type" content="website">
 <meta property="og:title" content="FreeBgRemover — Free AI Background Remover">
-<meta property="og:description" content="Remove backgrounds in seconds, 100% in your browser. Your photos never leave your device. Free, no sign-up, no watermark.">
+<meta property="og:description" content="Remove backgrounds in seconds. Free, no sign-up, no watermark.">
 <meta property="og:url" content="https://freebgremover-bcga.onrender.com/">
 <meta property="og:image" content="https://freebgremover-bcga.onrender.com/demo-after.png">
 <meta property="og:image:width" content="1200">
@@ -22,15 +22,15 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%237c3aed'/%3E%3Cstop offset='1' stop-color='%230071e3'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='100' height='100' rx='24' fill='url(%23g)'/%3E%3Ccircle cx='50' cy='38' r='17' fill='white'/%3E%3Cpath d='M18 86c6-20 18-29 32-29s26 9 32 29z' fill='white'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="styles.css">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"WebApplication","name":"FreeBgRemover","applicationCategory":"MultimediaApplication","operatingSystem":"Any","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"description":"Free AI background remover that runs 100% in your browser. No upload, no sign-up, no watermark."}
+{"@context":"https://schema.org","@type":"WebApplication","name":"FreeBgRemover","applicationCategory":"MultimediaApplication","operatingSystem":"Any","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"description":"Free AI background remover. No sign-up, no watermark."}
 </script>
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"FAQPage","mainEntity":[
-{"@type":"Question","name":"Is this background remover really free?","acceptedAnswer":{"@type":"Answer","text":"Yes. It is completely free with no sign-up, no watermark and no limit, because the AI runs on your own device instead of a paid server."}},
-{"@type":"Question","name":"Are my photos uploaded to a server?","acceptedAnswer":{"@type":"Answer","text":"No. Your image is processed entirely inside your browser and never leaves your device."}},
-{"@type":"Question","name":"Why does the first image take longer?","acceptedAnswer":{"@type":"Answer","text":"Fast mode needs no download — your photo is processed on our server in seconds. Best mode downloads the AI model once (≈100 MB), then works in your browser."}},
+{"@type":"Question","name":"Is this background remover really free?","acceptedAnswer":{"@type":"Answer","text":"Yes. It is completely free with no sign-up, no watermark and no limit."}},
+{"@type":"Question","name":"Are my photos uploaded to a server?","acceptedAnswer":{"@type":"Answer","text":"Your image is sent securely to our server for processing and is not stored after your result is created."}},
+{"@type":"Question","name":"Why does the first image take longer?","acceptedAnswer":{"@type":"Answer","text":"Your photo is processed on our server, so there is nothing to download. Larger images can take a little longer."}},
 {"@type":"Question","name":"What formats can I download?","acceptedAnswer":{"@type":"Answer","text":"Transparent PNG, PNG with a new background color, gradient, blurred original or your own image, or JPG — at the original size or a resize preset."}},
-{"@type":"Question","name":"Which images work best?","acceptedAnswer":{"@type":"Answer","text":"Clear subjects — people, products, animals, cars. Images over 2048 px are scaled down automatically to keep your browser fast."}}
+{"@type":"Question","name":"Which images work best?","acceptedAnswer":{"@type":"Answer","text":"Clear subjects — people, products, animals, cars. Images over 2048 px are scaled down automatically for processing."}}
 ]}
 </script>
 </head>
@@ -59,9 +59,9 @@
   <section class="hero">
     <p class="eyebrow"><span class="dot"></span>Free · No sign-up · No watermark</p>
     <h1>Remove backgrounds.<br><span class="grad">In seconds. For free.</span></h1>
-    <p class="sub">AI runs entirely in your browser. Your photos never leave your device.</p>
+    <p class="sub">Upload a photo and download a clean transparent PNG in seconds.</p>
     <ul class="chips" aria-label="Highlights">
-      <li>100% private</li><li>Unlimited images</li><li>Transparent PNG</li><li>Full quality</li>
+      <li>No download</li><li>Unlimited images</li><li>Transparent PNG</li><li>Full quality</li>
     </ul>
   </section>
 
@@ -72,7 +72,7 @@
     <!-- Tool card -->
     <div class="card tool-card" id="toolCard">
       <div id="uploadStep">
-        <noscript><p class="noscript-msg">This background remover runs entirely in your browser and needs JavaScript. Please enable JavaScript, then reload this page.</p></noscript>
+        <noscript><p class="noscript-msg">This background remover needs JavaScript. Please enable JavaScript, then reload this page.</p></noscript>
         <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="Upload an image">
           <span class="dz-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V5"/><path d="m7 9.5 5-5 5 5"/><path d="M4 17v1.5A2.5 2.5 0 0 0 6.5 21h11A2.5 2.5 0 0 0 20 18.5V17"/></svg>
@@ -80,32 +80,19 @@
           <p class="dz-title">Drop your image here</p>
           <p class="dz-sub">or paste with Ctrl+V</p>
           <button class="btn btn-primary" id="browseBtn" type="button">Choose Image</button>
-          <p class="dz-note">JPG · PNG · WebP · HEIC — processed on your device</p>
+          <p class="dz-note">JPG · PNG · WebP · HEIC</p>
         </div>
         <input type="file" id="fileInput" accept="image/*,.heic,.heif" hidden>
 
         <div class="tool-row">
           <button class="btn btn-soft" id="sampleBtn" type="button">Try a sample</button>
-          <div class="segmented" role="radiogroup" aria-label="Quality">
-            <label><input type="radio" name="quality" value="small" checked><span>Fast</span></label>
-            <label><input type="radio" name="quality" value="medium"><span>Best</span></label>
-          </div>
         </div>
-        <p class="fineprint">Fast: no download, processed on server in seconds. Best: ≈100 MB model download once, finer edges.</p>
         <p class="ai-status" id="aiStatus" role="status" aria-live="polite" hidden></p>
       </div>
 
       <div id="previewStep" hidden>
         <div class="preview-wrap"><img id="previewImg" alt="Selected image preview"></div>
         <p class="preview-meta" id="previewMeta"></p>
-        <div class="preview-quality">
-          <span class="preview-quality-label" id="previewQualityLabel">Quality</span>
-          <div class="segmented" role="radiogroup" aria-labelledby="previewQualityLabel">
-            <label><input type="radio" name="qualityPreview" value="small" checked><span>Fast</span></label>
-            <label><input type="radio" name="qualityPreview" value="medium"><span>Best</span></label>
-          </div>
-        </div>
-        <p class="fineprint">Fast: no download · Best ≈100 MB once, finer edges.</p>
         <p class="ai-status" id="aiStatusPreview" role="status" aria-live="polite" hidden></p>
         <button class="btn btn-primary btn-remove" id="removeBtn" type="button">Remove Background</button>
         <button class="btn btn-text" id="changeBtn" type="button">Choose a different image</button>
@@ -120,7 +107,7 @@
         <div class="progress-track" id="progressTrack" role="progressbar" aria-label="Background removal progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="progress-bar" id="progressBar"></div></div>
         <p class="progress-pct" id="progressPct"></p>
         <ol class="stage-list" id="stageList"></ol>
-        <p class="fineprint center" id="progressNote">First time only: the AI model downloads to your browser, then works offline.</p>
+        <p class="fineprint center" id="progressNote" hidden></p>
       </div>
 
       <div id="resultStep" hidden>
@@ -181,8 +168,7 @@
           <button class="btn btn-primary btn-download" id="downloadPngBtn" type="button">Download PNG</button>
           <button class="btn btn-soft btn-download" id="downloadJpgBtn" type="button">Download JPG</button>
         </div>
-        <button class="btn btn-text" id="rerunBtn" type="button">Re-run with Best quality</button>
-        <button class="btn btn-text" id="againBtn" type="button">Remove background from another image</button>
+                <button class="btn btn-text" id="againBtn" type="button">Remove background from another image</button>
       </div>
 
       <div class="error" id="errorBox" role="alert" aria-live="assertive" hidden>
@@ -235,8 +221,8 @@
     <h2 class="section-heading" id="featuresHeading">Why <span data-brand>FreeBgRemover</span></h2>
     <article class="card feature">
       <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg></span>
-      <h3>100% private</h3>
-      <p>Processed on your device. Nothing is uploaded or stored.</p>
+      <h3>Private by design</h3>
+      <p>Your image is processed securely and is not stored after your result is created.</p>
     </article>
     <article class="card feature">
       <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18.6 6.5c2.4 0 3.9 2.2 3.9 5.5s-1.5 5.5-3.9 5.5c-3.4 0-9.8-11-13.2-11C2.9 6.5 1.5 8.7 1.5 12s1.4 5.5 3.9 5.5c3.4 0 9.8-11 13.2-11Z"/></svg></span>
@@ -246,7 +232,7 @@
     <article class="card feature">
       <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5 4.5 13.5H11L9.8 21.5 18.5 10H12z"/></svg></span>
       <h3>Seconds per image</h3>
-      <p>The model downloads once, then works offline.</p>
+      <p>Nothing to download or install — just upload your image.</p>
     </article>
   </section>
 
@@ -254,7 +240,7 @@
     <h2>How it works</h2>
     <div class="steps">
       <article class="card step"><span class="step-num">1</span><h3>Choose an image</h3><p>Drag &amp; drop, browse, or paste.</p></article>
-      <article class="card step"><span class="step-num">2</span><h3>AI cuts it out</h3><p>On-device neural network. No upload.</p></article>
+      <article class="card step"><span class="step-num">2</span><h3>AI cuts it out</h3><p>Our AI removes the background for you.</p></article>
       <article class="card step"><span class="step-num">3</span><h3>Download</h3><p>Transparent PNG, or a new background.</p></article>
     </div>
   </section>
@@ -262,11 +248,11 @@
   <section id="faq" class="section">
     <h2>Questions</h2>
     <div class="faq-list">
-      <details class="card faq"><summary>Is this background remover really free?</summary><p>Yes. It is completely free with no sign-up, no watermark and no limit, because the AI runs on your own device instead of a paid server.</p></details>
-      <details class="card faq"><summary>Are my photos uploaded to a server?</summary><p>No. Your image is processed entirely inside your browser and never leaves your device.</p></details>
-      <details class="card faq"><summary>Why does the first image take longer?</summary><p>Fast mode needs no download — your photo is processed on our server in seconds. Best mode downloads the AI model once (≈100 MB), then works in your browser.</p></details>
+      <details class="card faq"><summary>Is this background remover really free?</summary><p>Yes. It is completely free with no sign-up, no watermark and no limit.</p></details>
+      <details class="card faq"><summary>Are my photos uploaded to a server?</summary><p>Your image is sent securely to our server for processing and is not stored after your result is created.</p></details>
+      <details class="card faq"><summary>Why does the first image take longer?</summary><p>Your photo is processed on our server, so there is nothing to download. Larger images can take a little longer.</p></details>
       <details class="card faq"><summary>What formats can I download?</summary><p>Transparent PNG, PNG with a new background color, gradient, blurred original or your own image, or JPG — at the original size or a resize preset.</p></details>
-      <details class="card faq"><summary>Which images work best?</summary><p>Clear subjects — people, products, animals, cars. Images over 2048 px are scaled down automatically to keep your browser fast.</p></details>
+      <details class="card faq"><summary>Which images work best?</summary><p>Clear subjects — people, products, animals, cars. Images over 2048 px are scaled down automatically for processing.</p></details>
     </div>
   </section>
 </main>

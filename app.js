@@ -10,7 +10,7 @@ const BRAND = 'FreeBgRemover';
 const MODEL_BASE = 'https://rawcdn.githack.com/theromanba/freebgremover/f15279f5b0e332273857b7ab9e01cf84cff6acea/model/';
 const LIB_URL = MODEL_BASE + 'lib.mjs';
 const PUBLIC_PATH = MODEL_BASE;
-// Fast = u2netp (4.4 MB) client-side on the phone CPU. Render free server
+// Client fallback = u2netp (4.4 MB) client-side on the phone CPU. Render free server
 // (0.15 CPU) timed out at 90s; phone is far stronger and download is tiny.
 const U2NET_URL = 'https://rawcdn.githack.com/theromanba/freebgremover/main/server/u2netp.onnx';
 const MAX_SIDE = 2048;          // cap longest side: model runs at 1024 internally;
@@ -19,8 +19,6 @@ const MAX_FILE_MB = 30;
 const MAX_PIXELS = 50 * 1000 * 1000; // reject >~50MP before decode blowup
 // Known first-download totals (model + runtime) for honest, monotonic %.
 const DOWNLOAD_BYTES = { small: Math.round(16.6 * 1024 * 1024), medium: Math.round(100.5 * 1024 * 1024) };
-const QUALITY_LABEL = { small: 'Fast', medium: 'Best' };
-const QUALITY_SIZE = { small: 'no download', medium: '≈100 MB' };
 const API_URL = 'https://freebgremover-one.vercel.app/api/remove';
 const SERVER_DIRECT_MAX = Math.floor(3.8 * 1024 * 1024); // Vercel 4.5MB payload cap
 
@@ -43,7 +41,6 @@ const els = {
   shadowToggle: $('shadowToggle'),
   resizeOptions: $('resizeOptions'), resizeNote: $('resizeNote'),
   dlPng: $('downloadPngBtn'), dlJpg: $('downloadJpgBtn'), againBtn: $('againBtn'),
-  rerunBtn: $('rerunBtn'),
   error: $('errorBox'), errorText: $('errorText'), retryBtn: $('retryBtn'),
   dropOverlay: $('dropOverlay'),
 };
@@ -68,7 +65,7 @@ let previewUrl = null;
 let decodeAttempt = 0;          // Retry rotates decode path
 let currentStep = 'upload';
 let fileGen = 0;                // generation token: stale handleFile runs abort
-let quality = 'small';          // synced across upload + preview segmented controls
+const quality = 'small';        // single server mode; no user-facing mode option
 let lastRunQuality = 'small';
 // IMPORTANT (root-cause fix): @imgly/background-removal memoizes its
 // model/session init by JSON.stringify(config) — including REJECTED
@@ -79,7 +76,6 @@ let lastRunQuality = 'small';
 // init (and, on retry, a cache-bypassing model download).
 let configVersion = 0;
 let aiReadyFast = false;
-let aiReadyBest = false;
 let goodFresh = false;          // one cache-bypassing attempt after a failure;
                                 // reset after that fresh attempt succeeds
 let usedFreshThisRun = false;
@@ -109,17 +105,9 @@ const GRADIENTS = {
   ocean: ['#06b6d4', '#0071e3'],
 };
 
-function aiReadyFor(q) { return q === 'medium' ? aiReadyBest : aiReadyFast; }
-function markAiReady(q) { if (q === 'medium') aiReadyBest = true; else aiReadyFast = true; }
+function aiReadyFor() { return aiReadyFast; }
+function markAiReady() { aiReadyFast = true; }
 function getQuality() { return quality; }
-function setQuality(q, preloadIfPending = true) {
-  quality = q === 'medium' ? 'medium' : 'small';
-  document.querySelectorAll('input[name="quality"], input[name="qualityPreview"]')
-    .forEach((r) => { r.checked = r.value === quality; });
-  if (preloadIfPending && pending && !busy) preloadAi(quality);
-}
-document.querySelectorAll('input[name="quality"], input[name="qualityPreview"]')
-  .forEach((r) => r.addEventListener('change', () => { if (r.checked) setQuality(r.value); }));
 
 function show(step) {
   currentStep = step;
@@ -242,10 +230,8 @@ function startProgress(q) {
   runStartedAt = performance.now();
   els.progressBar.classList.remove('indeterminate');
   setBar(0);
-  const ready = aiReadyFor(q);
-  els.progressNote.hidden = ready || q === 'small';
-  els.progressNote.textContent =
-    `First time only: the ${QUALITY_LABEL[q]} AI model (${QUALITY_SIZE[q]}) downloads to your browser, then works offline.`;
+  els.progressNote.hidden = true;
+  els.progressNote.textContent = '';
   els.progressPct.textContent = '';
   renderStages();
   els.progressLabel.textContent = STAGE_LABELS.read + '…';
@@ -298,19 +284,11 @@ function onModelProgress(key, current, total) {
     if (denom > 0 && done < denom) {
       const pct = Math.min(99, Math.floor((done / denom) * 100));
       dlShownPct = Math.max(dlShownPct, pct); // never goes backwards
-      const label = QUALITY_LABEL[progressQuality];
       if (!busy) {
-        setAiStatus(`Preparing ${label} AI… ${dlShownPct}% · ${fmtBytes(done)} of ${fmtBytes(denom)}`);
+        setAiStatus(`Preparing AI… ${dlShownPct}%`);
       } else {
-        if (els.progressNote.hidden) {
-          // Cache was evicted: be honest that a download is happening.
-          els.progressNote.hidden = false;
-          els.progressNote.textContent =
-            `The ${label} AI model (${QUALITY_SIZE[progressQuality]}) is downloading to your browser, then works offline.`;
-        }
-        setStage('download', 8 + dlShownPct * 0.5); // download occupies 8–58%
-        els.progressPct.textContent =
-          `Downloading ${label} AI model (first time only) — ${dlShownPct}% · ${fmtBytes(done)} of ${fmtBytes(denom)}`;
+        setStage('download', 8 + dlShownPct * 0.5);
+        els.progressPct.textContent = `Preparing AI — ${dlShownPct}%`;
       }
     }
     return;
@@ -355,7 +333,7 @@ async function loadLibrary() {
   }
   return libPromise;
 }
-// ---------- Fast mode: u2netp client-side (mirrors server.js exactly) ----------
+// ---------- Client fallback: u2netp (mirrors server.js exactly) ----------
 const U2_MEAN = [0.485, 0.456, 0.406];
 const U2_STD = [0.229, 0.224, 0.225];
 let u2SessionPromise = null;
@@ -533,21 +511,21 @@ async function preloadAi(q) {
     if (preloadInFlight !== q) {
       // User switched quality mid-preload: queue it, run right after.
       preloadQueued = q;
-      setAiStatus(`Preparing ${QUALITY_LABEL[preloadInFlight]} AI… ${QUALITY_LABEL[q]} AI will prepare next.`);
+      setAiStatus('Preparing AI…');
     }
     return;
   }
   if (Date.now() - lastPreloadFailAt[q] < 30000) return; // no retry storm on hover
   const conn = navigator.connection;
   if (conn && (conn.saveData || /2g/.test(conn.effectiveType || ''))) {
-    setAiStatus('Data saver is on — the AI model will download when you tap Remove Background.');
+    setAiStatus('Data saver is on — processing starts when you tap Remove Background.');
     return;
   }
   preloadInFlight = q;
   try {
-    setAiStatus(`Preparing ${QUALITY_LABEL[q]} AI…`);
+    setAiStatus('Preparing AI…');
     if (q === 'small') {
-      // Fast = server-first, zero download: just warm the API.
+      // Server-first, zero download: just warm the API.
       await fetch('https://freebgremover-one.vercel.app/api/health').catch(() => {});
     } else {
     const { preload } = await loadLibrary();
@@ -564,7 +542,7 @@ async function preloadAi(q) {
     }
     }
     markAiReady(q);
-    setAiStatus(`${QUALITY_LABEL[q]} AI ready — images take seconds`, true);
+    setAiStatus('Ready — images take seconds', true);
   } catch (err) {
     // A failed preload must not poison the first real upload.
     console.warn('AI preload failed; will retry on upload.', err);
@@ -584,7 +562,7 @@ async function preloadAi(q) {
 }
 // Preload ONLY on intent (hover/focus/touch on upload controls, or after
 // a file is chosen) — passive visitors download nothing. Intent always
-// preloads the SELECTED quality: Best selected => Best preloads, not Fast.
+// preloads the single server mode.
 [els.dropzone, els.browseBtn, els.sampleBtn].forEach((el) => {
   el.addEventListener('pointerenter', () => preloadAi(getQuality()));
   el.addEventListener('focus', () => preloadAi(getQuality()));
@@ -656,15 +634,6 @@ els.retryBtn.addEventListener('click', () => {
 });
 els.removeBtn.addEventListener('click', () => { if (pending && !busy) startProcessing(); });
 els.changeBtn.addEventListener('click', () => { fileGen++; clearPending(); clearError(); show('upload'); });
-els.rerunBtn.addEventListener('click', () => {
-  if (busy || !lastFile) return;
-  setQuality(lastRunQuality === 'medium' ? 'small' : 'medium', false);
-  startProcessing();
-});
-function updateRerunBtn() {
-  const other = lastRunQuality === 'medium' ? 'small' : 'medium';
-  els.rerunBtn.textContent = `Re-run with ${QUALITY_LABEL[other]} quality`;
-}
 
 // ---------- robust decoding (HEIC / huge / odd formats) ----------
 async function sniffHeic(file) {
@@ -817,7 +786,7 @@ async function handleFile(file) {
   els.previewMeta.textContent = isHeic ? 'Converting HEIC photo…' : 'Loading preview…';
   show('preview');
   els.removeBtn.disabled = true;
-  // Fast + non-HEIC: never decode the original on-device first (device
+  // Server mode + non-HEIC: never decode the original on-device first (device
   // decode was failing for valid images). Preview is best-effort via
   // object URL; processing posts the original file to the server.
   if (!isHeic && getQuality() === 'small') {
@@ -1215,7 +1184,7 @@ async function flipPass(preparedCanvas, removeBackground, q) {
   return { blob, ...stats, w: pw, h: ph };
 }
 
-// ---------- Fast mode: server-first, zero download ----------
+// ---------- Server-first, zero download ----------
 async function serverRemove(preparedCanvas) {
   const scale = Math.min(1, 1600 / Math.max(preparedCanvas.width, preparedCanvas.height));
   const up = document.createElement('canvas');
@@ -1327,7 +1296,6 @@ async function installDirectResult(webp, isRerun) {
     updateResizeNote();
   }
   if (!newResultImg) els.afterImg.src = resultUrl;
-  updateRerunBtn();
   resultMeta = newResultImg
     ? { downscaled: false, srcW: newResultImg.naturalWidth, srcH: newResultImg.naturalHeight }
     : null;
@@ -1352,7 +1320,7 @@ async function startProcessing() {
   let prepared = null;
   let directFailed = false;
   try {
-    // Fast + file fits payload cap: post original directly, zero decode.
+    // File fits payload cap: post original directly, zero decode.
     if (q === 'small' && lastFile.size <= SERVER_DIRECT_MAX) {
       const directHeic = pending ? pending.isHeic : await sniffHeic(lastFile);
       if (!directHeic) {
@@ -1401,10 +1369,10 @@ async function startProcessing() {
     else {
       // Download stage appears only when fetch progress actually runs.
       pctCap = Math.max(pctCap, 18);
-      els.progressPct.textContent = q === 'small' ? 'Uploading photo to server…' : `Preparing the ${QUALITY_LABEL[q]} AI model (${QUALITY_SIZE[q]}, first time only)…`;
+      els.progressPct.textContent = 'Uploading photo to server…';
     }
 
-    // Fast: u2netp shim (same shape, rescues unchanged). Best: ISNet lib.
+    // Client fallback shim (same shape, rescues unchanged).
     const removeBackground = q === 'small'
       ? u2netRemoveBlob
       : (await loadLibrary()).removeBackground;
@@ -1504,8 +1472,7 @@ async function startProcessing() {
       selectBg(chosenBg); // re-render preview composite for the new cutout
       updateResizeNote();
     }
-    updateRerunBtn();
-    resultMeta = { downscaled: prepared.downscaled, srcW: decoded.w, srcH: decoded.h };
+      resultMeta = { downscaled: prepared.downscaled, srcW: decoded.w, srcH: decoded.h };
     updateSizeLine();
     clearPending(); // decoded image + preview released; lastFile kept for re-run
     show('result');
@@ -1522,9 +1489,7 @@ async function startProcessing() {
       // Rerun failed: old result stays, so quality + label must describe
       // IT again, not the failed attempt.
       lastRunQuality = prevRunQuality;
-      setQuality(prevRunQuality, false);
-      updateRerunBtn();
-    }
+        }
     if (!resultBlob && originalUrl) { URL.revokeObjectURL(originalUrl); originalUrl = null; }
     if (resultBlob) show('result');               // re-run failed: old result intact
     else if ((previewUrl || pending) && err.code !== 'TOO_LARGE') { show('preview'); els.removeBtn.disabled = false; }
@@ -1546,7 +1511,7 @@ function friendlyError(err) {
     return 'The AI model download was interrupted, so the saved copy is incomplete. Tap Retry — it will download a fresh copy.';
   }
   if (/Failed to create session/i.test(m)) {
-    return 'The AI engine could not start on this device. Tap Retry, or try the Fast quality option.';
+    return 'The AI engine could not start on this device. Tap Retry.';
   }
   if (/memory|allocation|out of memory/i.test(m)) {
     return 'Your browser ran out of memory for this image. Tap Retry (a smaller copy will be used) or choose a smaller image.';
@@ -2001,5 +1966,4 @@ els.againBtn.addEventListener('click', () => {
   }
 })();
 
-updateRerunBtn();
 updateResizeNote();
