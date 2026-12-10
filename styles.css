@@ -497,3 +497,10 @@ h1,h2,h3,p,summary,.logo,.nav-cta{overflow-wrap:break-word}
   .section-heading{font-size:1.55rem;margin:40px 0 16px}
   .features .section-heading{margin-top:26px}
 }
+
+/* Adsterra ad slots */
+.ad-slot{max-width:760px;margin:28px auto;padding:14px 12px 10px;text-align:center;background:rgba(255,255,255,.65);border:1px solid rgba(0,0,0,.06);border-radius:18px;overflow:hidden}
+.ad-label{display:block;font-size:.68rem;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:#8a8a93;margin-bottom:8px}
+.ad-banner{min-height:120px}
+.ad-native{min-height:120px}
+@media (max-width:767px){.ad-slot{margin:22px 16px}.ad-banner{min-height:280px}}
