@@ -1,5 +1,9 @@
 // Shared background removal (Vercel Function + local test).
-// Pipeline (2026-12-10 round2, zoom-verified face + shawl edge):
+// Pipeline (2026-12-10 round3: tile additions restricted to head
+// region — round2 top tile re-added a wood chunk at the elbow that
+// the base mask had correctly excluded; tile pass now conditional
+// on tall/wide aspect or washed-out head alpha for speed):
+// round2, zoom-verified face + shawl edge:
 //   1. ISNet quint8 letterbox gated by u2netp: alpha=max(isnet,u2) where
 //      u2>25 else 0; cleanup (<0.35->0 remap) + drop components <5%.
 //   2. TILE SECOND PASS: subject bbox split along long axis into <=2
@@ -148,7 +152,7 @@ function cleanup(bytes) {
 
 // Drop connected components smaller than 5% of the largest
 // (multi-object subjects survive; stray bg islands do not).
-function dropSmallComponents(bytes, w, h) {
+function dropSmallComponents(bytes, w, h, frac = 0.05) {
   const n = w * h;
   const label = new Int32Array(n).fill(-1);
   const sizes = [];
@@ -170,7 +174,7 @@ function dropSmallComponents(bytes, w, h) {
   }
   if (!sizes.length) return bytes;
   const largest = Math.max(...sizes);
-  const keep = sizes.map(s => s >= 0.05 * largest);
+  const keep = sizes.map(s => s >= frac * largest);
   const out = Buffer.from(bytes);
   for (let i = 0; i < n; i++) if (label[i] >= 0 && !keep[label[i]]) out[i] = 0;
   return out;
@@ -290,13 +294,16 @@ async function tilePass(oriented, srcW, srcH, alpha, outW, outH) {
     const region = cleanup(await sharp(m.bytes,
       { raw: { width: m.w, height: m.h, channels: 1 } })
       .resize(oW, oH).extractChannel(0).raw().toBuffer());
+    // New-region additions only in the head zone (top 22% of subject
+    // bbox, vertical subjects): face rescue needs it there, but the
+    // round2 top tile also re-added a wood chunk at the elbow
+    // (~55% down) and bg bits at the shawl corner that the base
+    // mask had excluded. Everywhere else tiles only refine alpha
+    // where the base mask already exists.
+    const headBottom = bb.y0 + 0.22 * (bb.y1 - bb.y0);
     for (let y = 0; y < oH; y++) for (let x = 0; x < oW; x++) {
       const i = (oTop + y) * outW + oLeft + x;
-      // First (top/left) tile may add missing regions (face rescue);
-      // later tiles only refine where base mask already exists — a
-      // bottom tile otherwise re-adds bg chunks touching the subject
-      // (log chunk at elbow in round2 test).
-      if (t > 0 && alpha[i] <= 25) continue;
+      if (alpha[i] <= 25 && !(vertical && t === 0 && (oTop + y) <= headBottom)) continue;
       if (region[y * oW + x] > out[i]) out[i] = region[y * oW + x];
     }
   }
@@ -319,11 +326,36 @@ async function removeBackground(inputBuffer) {
 
   let alpha = await sharp(mask.bytes, { raw: { width: mask.w, height: mask.h, channels: 1 } })
     .resize(outW, outH).extractChannel(0).raw().toBuffer();
-  const oriented = await sharp(inputBuffer).rotate().jpeg({ quality: 95 }).toBuffer();
-  try {
-    alpha = await tilePass(oriented, srcW, srcH, alpha, outW, outH);
-  } catch (e) { console.error('tile pass failed, keeping base mask:', e.message); }
+  // Tile pass is expensive (~2 extra ISNet runs): only when the
+  // frame is tall/wide (letterbox shrinks subject, face washout)
+  // or the head zone alpha looks washed out (mean of present
+  // pixels in top 25% of bbox is low). Normal photos skip it.
+  const aspect = Math.max(srcW, srcH) / Math.min(srcW, srcH);
+  let needTiles = aspect > 1.4;
+  if (!needTiles) {
+    const bb = bboxOf(alpha, outW, outH);
+    if (bb) {
+      const yEnd = Math.floor(bb.y0 + 0.25 * (bb.y1 - bb.y0));
+      let sum = 0, cnt = 0;
+      for (let y = bb.y0; y <= yEnd; y++) for (let x = bb.x0; x <= bb.x1; x++) {
+        const v = alpha[y * outW + x];
+        if (v > 25) { sum += v; cnt++; }
+      }
+      if (cnt > 100 && sum / cnt < 170) needTiles = true;
+    }
+  }
+  console.log(`tile pass ${needTiles ? 'ON' : 'skipped'} aspect=${aspect.toFixed(2)}`);
+  if (needTiles) {
+    const oriented = await sharp(inputBuffer).rotate().jpeg({ quality: 95 }).toBuffer();
+    try {
+      alpha = await tilePass(oriented, srcW, srcH, alpha, outW, outH);
+    } catch (e) { console.error('tile pass failed, keeping base mask:', e.message); }
+  }
   alpha = erode(levels(alpha), outW, outH);
+  // Final speck sweep: tiny islands (<0.2% of subject) that levels
+  // solidified (left speck in round2). Real second objects are far
+  // larger than this.
+  alpha = dropSmallComponents(alpha, outW, outH, 0.002);
   if (coverage(alpha) < 0.001) throw httpError(422, 'No subject found in this image. Please try another photo.');
   const rgb = await sharp(inputBuffer).rotate().resize(outW, outH).removeAlpha().raw().toBuffer();
   const rgba = Buffer.alloc(outW * outH * 4);
