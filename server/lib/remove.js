@@ -276,6 +276,23 @@ async function tilePass(oriented, srcW, srcH, alpha, outW, outH) {
   const nTiles = Math.min(2, Math.max(1, Math.ceil(aspect / 1.3)));
   const out = Buffer.from(alpha);
   for (let t = 0; t < nTiles; t++) {
+    // Round4 speed: later tiles only refine existing alpha; skip
+    // when that region is already solid (mean of present pixels
+    // high). Roman photo: alpha diff vs both tiles 0.21% of px,
+    // saves one full ISNet run (~1/3 of tall-photo time).
+    if (t > 0) {
+      const y0 = vertical ? Math.floor(bb.y0 + (bb.y1 - bb.y0) * t / nTiles) : bb.y0;
+      const x0 = vertical ? bb.x0 : Math.floor(bb.x0 + (bb.x1 - bb.x0) * t / nTiles);
+      let sum = 0, cnt = 0;
+      for (let y = y0; y <= bb.y1; y++) for (let x = x0; x <= bb.x1; x++) {
+        const v = alpha[y * outW + x];
+        if (v > 25) { sum += v; cnt++; }
+      }
+      if (cnt > 100 && sum / cnt >= 200) {
+        console.log(`tile ${t} skipped, region alpha solid mean=${Math.round(sum / cnt)}`);
+        continue;
+      }
+    }
     const tLen = Math.ceil((vertical ? bh : bw) / nTiles * 1.15); // 15% overlap
     const tOff = Math.floor((vertical ? bh : bw) * t / nTiles);
     const tLeft = vertical ? left : Math.min(left + tOff, right - 16);
@@ -365,6 +382,6 @@ async function removeBackground(inputBuffer) {
   }
   // WebP keeps alpha and stays under Vercel 4.5MB response cap.
   return sharp(rgba, { raw: { width: outW, height: outH, channels: 4 } })
-    .webp({ quality: 92, alphaQuality: 100 }).toBuffer();
+    .webp({ quality: 90, alphaQuality: 100, effort: 2 }).toBuffer();
 }
 module.exports = { removeBackground, httpError };
