@@ -20,6 +20,7 @@ const MAX_PIXELS = 50 * 1000 * 1000; // reject >~50MP before decode blowup
 // Known first-download totals (model + runtime) for honest, monotonic %.
 const DOWNLOAD_BYTES = { small: Math.round(16.6 * 1024 * 1024), medium: Math.round(100.5 * 1024 * 1024) };
 const API_URL = 'https://freebgremover-one.vercel.app/api/remove';
+const HEALTH_URL = 'https://freebgremover-one.vercel.app/api/health';
 const SERVER_DIRECT_MAX = Math.floor(3.8 * 1024 * 1024); // Vercel 4.5MB payload cap
 
 const $ = (id) => document.getElementById(id);
@@ -108,6 +109,17 @@ const GRADIENTS = {
 function aiReadyFor() { return aiReadyFast; }
 function markAiReady() { aiReadyFast = true; }
 function getQuality() { return quality; }
+
+// Warm the Vercel function early (cold start was causing intermittent
+// 'check connection' failures on the first upload). Tiny health ping,
+// throttled; fired on page load and on file select.
+let lastWarmAt = 0;
+function warmServer(force) {
+  const now = Date.now();
+  if (!force && now - lastWarmAt < 15000) return;
+  lastWarmAt = now;
+  fetch(HEALTH_URL, { cache: 'no-store', keepalive: true }).catch(() => {});
+}
 
 function show(step) {
   currentStep = step;
@@ -526,7 +538,7 @@ async function preloadAi(q) {
     setAiStatus('Preparing AI…');
     if (q === 'small') {
       // Server-first, zero download: just warm the API.
-      await fetch('https://freebgremover-one.vercel.app/api/health').catch(() => {});
+      warmServer(true); await new Promise((r) => setTimeout(r, 300));
     } else {
     const { preload } = await loadLibrary();
     if (typeof preload === 'function') {
@@ -738,9 +750,72 @@ async function decodeSource(blob, attempt) {
   throw lastErr || new Error('decode failed');
 }
 
-els.previewImg.addEventListener('error', () => { if (previewUrl) els.previewImg.hidden = true; });
+// Preview thumbnail: decode DOWNSCALED (<=800px) so large photos don't
+// blow phone memory / fail full-res decode (root cause of the recurring
+// 'Preview unavailable' with only a filename). Fallbacks: bitmap-resize
+// -> img objectURL -> heic2any conversion -> objectURL. Never hides the
+// preview silently: total failure is said in the meta line.
+async function makePreviewThumb(blob, allowHeic = true) {
+  const drawThumb = async (source, w, h) => {
+    const scale = Math.min(1, 800 / Math.max(w, h));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w * scale));
+    c.height = Math.max(1, Math.round(h * scale));
+    c.getContext('2d').drawImage(source, 0, 0, c.width, c.height);
+    const out = await canvasBlob(c, 'image/jpeg', 0.82);
+    zeroCanvas(c);
+    return out;
+  };
+  if ('createImageBitmap' in window) {
+    try {
+      const bmp = await createImageBitmap(blob, { resizeWidth: 800, resizeQuality: 'medium' });
+      try { const t = await drawThumb(bmp, bmp.width, bmp.height); if (t) return t; }
+      finally { if (bmp.close) bmp.close(); }
+    } catch (e) { console.warn('preview bitmap-resize failed:', e); }
+    try {
+      const bmp = await createImageBitmap(blob);
+      try { const t = await drawThumb(bmp, bmp.width, bmp.height); if (t) return t; }
+      finally { if (bmp.close) bmp.close(); }
+    } catch (e) { console.warn('preview bitmap failed:', e); }
+  }
+  try {
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = await loadImage(url);
+      const t = await drawThumb(img, img.naturalWidth, img.naturalHeight);
+      if (t) return t;
+    } finally { URL.revokeObjectURL(url); }
+  } catch (e) { console.warn('preview img failed:', e); }
+  if (allowHeic) {
+    try {
+      const converted = await convertHeic(blob);
+      return await makePreviewThumb(converted, false);
+    } catch (e) { console.warn('preview heic fallback failed:', e); }
+  }
+  return null;
+}
+async function attachPreview(blob, gen) {
+  const thumb = await makePreviewThumb(blob).catch(() => null);
+  if (gen !== fileGen) return;
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = URL.createObjectURL(thumb || blob);
+  els.previewImg.hidden = false;
+  els.previewImg.src = previewUrl;
+  if (!thumb) {
+    // Last resort object URL may still render; if it errors, say so in
+    // the meta line instead of silently hiding the image.
+    els.previewImg.onerror = () => {
+      if (gen !== fileGen) return;
+      els.previewImg.hidden = true;
+      if (!/Preview unavailable/.test(els.previewMeta.textContent)) {
+        els.previewMeta.textContent += ' · Preview unavailable — tap Remove Background';
+      }
+    };
+  } else els.previewImg.onerror = null;
+}
 function clearPending() {
   if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
+  els.previewImg.onerror = null;
   els.previewImg.removeAttribute('src');
   els.previewImg.hidden = false;
   if (pending && pending.decoded) pending.decoded.close();
@@ -761,6 +836,7 @@ function tooLargeError(w, h) {
 // Select -> preview only. Processing starts on "Remove Background" tap.
 async function handleFile(file) {
   if (busy) return;
+  warmServer();
   const gen = ++fileGen;
   clearError();
   const isHeic = await sniffHeic(file);
@@ -791,9 +867,7 @@ async function handleFile(file) {
   // object URL; processing posts the original file to the server.
   if (!isHeic && getQuality() === 'small') {
     pending = { file, sourceBlob: file, decoded: null, isHeic: false, decodeFailed: false };
-    previewUrl = URL.createObjectURL(file);
-    els.previewImg.hidden = false;
-    els.previewImg.src = previewUrl;
+    void attachPreview(file, gen);
     els.previewMeta.textContent =
       `${file.name || 'Image'}${sniffed ? ` · ${sniffed.w} × ${sniffed.h}` : ''} · ${fmtBytes(file.size)}`;
     els.removeBtn.disabled = false;
@@ -811,9 +885,7 @@ async function handleFile(file) {
       return;
     }
     pending = { file, sourceBlob, decoded, isHeic, decodeFailed: false };
-    previewUrl = URL.createObjectURL(sourceBlob);
-    els.previewImg.hidden = false;
-    els.previewImg.src = previewUrl;
+    void attachPreview(sourceBlob, gen);
     els.previewMeta.textContent =
       `${file.name || 'Image'} · ${decoded.w} × ${decoded.h} · ${fmtBytes(file.size)}` +
       (Math.max(decoded.w, decoded.h) > MAX_SIDE ? ` · scaled to ${MAX_SIDE}px for speed` : '');
@@ -825,11 +897,9 @@ async function handleFile(file) {
     // original to the server; keep name/size + Remove button available.
     console.warn('Preview decode failed, continuing without preview:', err);
     pending = { file, sourceBlob: file, decoded: null, isHeic, decodeFailed: true };
-    previewUrl = URL.createObjectURL(file);
-    els.previewImg.hidden = true;
-    els.previewImg.src = previewUrl;
     els.previewMeta.textContent =
-      `${file.name || 'Image'} · ${fmtBytes(file.size)} · Preview unavailable — tap Remove Background`;
+      `${file.name || 'Image'} · ${fmtBytes(file.size)}`;
+    void attachPreview(file, gen); // downscaled thumb often works where full decode failed
     els.removeBtn.disabled = false;
     preloadAi(getQuality());
   }
@@ -1185,6 +1255,38 @@ async function flipPass(preparedCanvas, removeBackground, q) {
 }
 
 // ---------- Server-first, zero download ----------
+// One POST used to fail intermittently (cold start / slow upload /
+// transient 5xx) and surface as 'check connection'. Retry up to 3x
+// with backoff on network/abort/5xx; 4xx (bad image) fails fast.
+async function fetchServer(body, contentType) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 60000);
+    try {
+      const resp = await fetch(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': contentType },
+        body, signal: ctrl.signal,
+      });
+      if (resp.ok) return resp;
+      const err = new Error('Server removal failed (' + resp.status + ')');
+      err.status = resp.status;
+      if (resp.status < 500 && resp.status !== 408 && resp.status !== 429) throw err;
+      lastErr = err;
+    } catch (e) {
+      if (e && e.status && e.status < 500 && e.status !== 408 && e.status !== 429) throw e;
+      lastErr = e;
+    } finally { clearTimeout(timer); }
+    if (attempt < 2) {
+      console.warn('Server attempt failed, retrying:', lastErr);
+      setStickyNote('Server waking up, retrying…');
+      warmServer(true);
+      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+    }
+  }
+  throw lastErr || new Error('Server removal failed');
+}
 async function serverRemove(preparedCanvas) {
   const scale = Math.min(1, 1600 / Math.max(preparedCanvas.width, preparedCanvas.height));
   const up = document.createElement('canvas');
@@ -1199,13 +1301,7 @@ async function serverRemove(preparedCanvas) {
   zeroCanvas(up);
   if (!jpg) throw new Error('Could not prepare that image.');
   setStickyNote('Uploading photo…');
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 30000);
-  let resp;
-  try {
-    resp = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: jpg, signal: ctrl.signal });
-  } finally { clearTimeout(timer); }
-  if (!resp.ok) throw new Error('Server removal failed (' + resp.status + ')');
+  const resp = await fetchServer(jpg, 'image/jpeg');
   setStickyNote('Removing background on server…');
   const webp = await resp.blob();
   // Convert WebP alpha result to PNG at prepared size, RGB from prepared.
@@ -1231,17 +1327,7 @@ async function serverRemove(preparedCanvas) {
 async function serverRemoveDirect(blob) {
   setStickyNote('Uploading photo to server…');
   setStage('remove', 70);
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 45000);
-  let resp;
-  try {
-    resp = await fetch(API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': blob.type || 'application/octet-stream' },
-      body: blob, signal: ctrl.signal,
-    });
-  } finally { clearTimeout(timer); }
-  if (!resp.ok) throw new Error('Server removal failed (' + resp.status + ')');
+  const resp = await fetchServer(blob, blob.type || 'application/octet-stream');
   setStickyNote('Removing background on server…');
   setStage('prepare', 92);
   const webp = await resp.blob();
@@ -1517,7 +1603,7 @@ function friendlyError(err) {
     return 'Your browser ran out of memory for this image. Tap Retry (a smaller copy will be used) or choose a smaller image.';
   }
   if (/Failed to fetch|NetworkError|network request failed/i.test(m)) {
-    return 'Network error while downloading the AI model. Check your connection, then tap Retry.';
+    return 'Could not reach the server. Check your connection, then tap Retry.';
   }
   if (/decode|read that image|prepare that image/i.test(m)) {
     return 'Your browser could not open this image. Tap Retry to try another way, or choose a JPG or PNG.';
@@ -1967,3 +2053,4 @@ els.againBtn.addEventListener('click', () => {
 })();
 
 updateResizeNote();
+warmServer(true); // wake server on page load, before first upload
