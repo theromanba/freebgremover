@@ -1,14 +1,18 @@
 // Shared background removal (Vercel Function + local test).
-// Pipeline (2026-12-10, visually verified on portrait + product):
-//   ISNet quint8 letterbox (reflect pad, aspect preserved) gated by
-//   u2netp letterbox mask: alpha = max(isnet,u2) where u2>25, else 0.
-//   Then alpha cleanup (<0.35 -> 0, remap) + drop components <5% of largest.
-// Why: fill-resize distorted tall photos (head merged into bg, bg chunks
-// kept); ISNet letterbox alone lost the head + kept a second person;
-// u2netp alone is soft. Gated ensemble kept head, dropped 2nd person/bg.
-// Fallbacks: ISNet letterbox alone (if u2 gate would erase most of ISNet,
-// e.g. small subject u2 misses), then u2netp alone. Empty-mask guard:
-// never silently return a fully transparent image.
+// Pipeline (2026-12-10 round2, zoom-verified face + shawl edge):
+//   1. ISNet quint8 letterbox gated by u2netp: alpha=max(isnet,u2) where
+//      u2>25 else 0; cleanup (<0.35->0 remap) + drop components <5%.
+//   2. TILE SECOND PASS: subject bbox split along long axis into <=2
+//      tiles (aspect <=~1.3), ISNet letterbox per tile, merge max.
+//      Full-frame letterbox shrinks tall subjects (576px wide) and the
+//      face alpha came out ~0.5 = washed-out/half-missing face; the
+//      zoomed tile pass restores face/beard/ear solid. fp16 tested:
+//      identical to quint8 here, not worth 88MB bundle.
+//   3. Alpha levels 0.15-0.50 (semi-transparent fringe 1.96%->0.30%,
+//      kills white halo) + erode 1px at output scale.
+//      Guided filter / decontamination tested: no visual gain, skipped.
+// Fallbacks: ISNet alone (gate erased too much), then u2netp alone.
+// Empty-mask guard: never silently return a fully transparent image.
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -210,6 +214,95 @@ async function buildMask(inputBuffer, srcW, srcH) {
   return null;
 }
 
+// Alpha levels: stretch [lo,hi] to [0,1] — solidifies subject interior,
+// crushes semi-transparent fringe/halo.
+function levels(bytes, lo = 0.15, hi = 0.5) {
+  const out = Buffer.alloc(bytes.length);
+  const a = lo * 255, b = hi * 255;
+  for (let i = 0; i < bytes.length; i++) {
+    out[i] = bytes[i] <= a ? 0 : bytes[i] >= b ? 255
+      : Math.round((bytes[i] - a) / (b - a) * 255);
+  }
+  return out;
+}
+
+// 3x3 min-filter erosion (1px at output scale trims bg-colored fringe).
+function erode(bytes, w, h) {
+  const out = Buffer.from(bytes);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let m = 255;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const xx = x + dx, yy = y + dy;
+      if (xx >= 0 && yy >= 0 && xx < w && yy < h) m = Math.min(m, bytes[yy * w + xx]);
+    }
+    out[y * w + x] = m;
+  }
+  return out;
+}
+
+function bboxOf(bytes, w, h) {
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (bytes[y * w + x] > 128) {
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+  }
+  return x1 < 0 ? null : { x0, y0, x1, y1 };
+}
+
+// Second pass: ISNet on zoomed tiles covering the subject bbox.
+// alpha is at output resolution (outW x outH); oriented is the
+// EXIF-rotated source buffer at srcW x srcH.
+async function tilePass(oriented, srcW, srcH, alpha, outW, outH) {
+  const bb = bboxOf(alpha, outW, outH);
+  if (!bb) return alpha;
+  const sx = srcW / outW, sy = srcH / outH;
+  const padX = Math.round((bb.x1 - bb.x0) * 0.12 * sx) + 8;
+  const padY = Math.round((bb.y1 - bb.y0) * 0.08 * sy) + 8;
+  const left = Math.max(0, Math.floor(bb.x0 * sx) - padX);
+  const top = Math.max(0, Math.floor(bb.y0 * sy) - padY);
+  const right = Math.min(srcW, Math.ceil((bb.x1 + 1) * sx) + padX);
+  const bottom = Math.min(srcH, Math.ceil((bb.y1 + 1) * sy) + padY);
+  const bw = right - left, bh = bottom - top;
+  if (bw < 32 || bh < 32) return alpha;
+  // Tiles along the long axis so each tile aspect <= ~1.3 (max 2 tiles).
+  const vertical = bh > bw;
+  const aspect = Math.max(bw, bh) / Math.min(bw, bh);
+  const nTiles = Math.min(2, Math.max(1, Math.ceil(aspect / 1.3)));
+  const out = Buffer.from(alpha);
+  for (let t = 0; t < nTiles; t++) {
+    const tLen = Math.ceil((vertical ? bh : bw) / nTiles * 1.15); // 15% overlap
+    const tOff = Math.floor((vertical ? bh : bw) * t / nTiles);
+    const tLeft = vertical ? left : Math.min(left + tOff, right - 16);
+    const tTop = vertical ? Math.min(top + tOff, bottom - 16) : top;
+    const tW = vertical ? bw : Math.min(tLen, right - tLeft);
+    const tH = vertical ? Math.min(tLen, bottom - tTop) : bh;
+    if (tW < 16 || tH < 16) continue;
+    const tileBuf = await sharp(oriented)
+      .extract({ left: tLeft, top: tTop, width: tW, height: tH })
+      .jpeg({ quality: 95 }).toBuffer();
+    const m = await runMask(tileBuf, 'isnet', tW, tH);
+    // Tile mask -> output-resolution region, cleanup, merge max.
+    const oLeft = Math.round(tLeft / sx), oTop = Math.round(tTop / sy);
+    const oW = Math.min(outW - oLeft, Math.round(tW / sx));
+    const oH = Math.min(outH - oTop, Math.round(tH / sy));
+    const region = cleanup(await sharp(m.bytes,
+      { raw: { width: m.w, height: m.h, channels: 1 } })
+      .resize(oW, oH).extractChannel(0).raw().toBuffer());
+    for (let y = 0; y < oH; y++) for (let x = 0; x < oW; x++) {
+      const i = (oTop + y) * outW + oLeft + x;
+      // First (top/left) tile may add missing regions (face rescue);
+      // later tiles only refine where base mask already exists — a
+      // bottom tile otherwise re-adds bg chunks touching the subject
+      // (log chunk at elbow in round2 test).
+      if (t > 0 && alpha[i] <= 25) continue;
+      if (region[y * oW + x] > out[i]) out[i] = region[y * oW + x];
+    }
+  }
+  return dropSmallComponents(out, outW, outH);
+}
+
 async function removeBackground(inputBuffer) {
   let meta;
   try { meta = await sharp(inputBuffer).metadata(); }
@@ -224,8 +317,14 @@ async function removeBackground(inputBuffer) {
   const mask = await buildMask(inputBuffer, srcW, srcH);
   if (!mask) throw httpError(422, 'No subject found in this image. Please try another photo.');
 
-  const alpha = await sharp(mask.bytes, { raw: { width: mask.w, height: mask.h, channels: 1 } })
+  let alpha = await sharp(mask.bytes, { raw: { width: mask.w, height: mask.h, channels: 1 } })
     .resize(outW, outH).extractChannel(0).raw().toBuffer();
+  const oriented = await sharp(inputBuffer).rotate().jpeg({ quality: 95 }).toBuffer();
+  try {
+    alpha = await tilePass(oriented, srcW, srcH, alpha, outW, outH);
+  } catch (e) { console.error('tile pass failed, keeping base mask:', e.message); }
+  alpha = erode(levels(alpha), outW, outH);
+  if (coverage(alpha) < 0.001) throw httpError(422, 'No subject found in this image. Please try another photo.');
   const rgb = await sharp(inputBuffer).rotate().resize(outW, outH).removeAlpha().raw().toBuffer();
   const rgba = Buffer.alloc(outW * outH * 4);
   for (let i = 0; i < outW * outH; i++) {
