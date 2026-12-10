@@ -10,14 +10,18 @@ const BRAND = 'FreeBgRemover';
 const MODEL_BASE = 'https://rawcdn.githack.com/theromanba/freebgremover/f15279f5b0e332273857b7ab9e01cf84cff6acea/model/';
 const LIB_URL = MODEL_BASE + 'lib.mjs';
 const PUBLIC_PATH = MODEL_BASE;
+// Fast = u2netp (4.4 MB) client-side on the phone CPU. Render free server
+// (0.15 CPU) timed out at 90s; phone is far stronger and download is tiny.
+const U2NET_URL = 'https://rawcdn.githack.com/theromanba/freebgremover/main/server/u2netp.onnx';
 const MAX_SIDE = 2048;          // cap longest side: model runs at 1024 internally;
                                 // 2048 keeps output sharp and encode fast (5-10s target)
 const MAX_FILE_MB = 30;
 const MAX_PIXELS = 50 * 1000 * 1000; // reject >~50MP before decode blowup
 // Known first-download totals (model + runtime) for honest, monotonic %.
-const DOWNLOAD_BYTES = { small: Math.round(56.7 * 1024 * 1024), medium: Math.round(100.5 * 1024 * 1024) };
+const DOWNLOAD_BYTES = { small: Math.round(16.6 * 1024 * 1024), medium: Math.round(100.5 * 1024 * 1024) };
 const QUALITY_LABEL = { small: 'Fast', medium: 'Best' };
-const QUALITY_SIZE = { small: '≈57 MB', medium: '≈100 MB' };
+const QUALITY_SIZE = { small: 'no download', medium: '≈100 MB' };
+const API_URL = 'https://freebgremover-one.vercel.app/api/remove';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -350,6 +354,158 @@ async function loadLibrary() {
   }
   return libPromise;
 }
+// ---------- Fast mode: u2netp client-side (mirrors server.js exactly) ----------
+const U2_MEAN = [0.485, 0.456, 0.406];
+const U2_STD = [0.229, 0.224, 0.225];
+let u2SessionPromise = null;
+
+async function fetchWithRetry(url, expectedSize, progressKey) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const u = attempt ? url + (url.includes('?') ? '&' : '?') + 'retry=' + attempt : url;
+      const resp = await fetch(u);
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const blob = await resp.blob();
+      if (expectedSize && blob.size !== expectedSize) {
+        throw new Error(`Failed to fetch ${progressKey} with size ${expectedSize} but got ${blob.size}`);
+      }
+      if (progressKey) onModelProgress('fetch:' + progressKey, blob.size, blob.size);
+      return blob;
+    } catch (err) {
+      lastErr = err;
+      await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+// Assemble a chunked resource (wasm runtime) from model/resources.json,
+// same chunk layout the ISNet library uses. 2-parallel + retries.
+async function fetchChunkedResource(path) {
+  const metaResp = await fetch(MODEL_BASE + 'resources.json');
+  if (!metaResp.ok) throw new Error('Resource metadata not found');
+  const meta = (await metaResp.json())[path];
+  if (!meta) throw new Error(`Resource ${path} not found`);
+  const parts = new Array(meta.chunks.length);
+  let next = 0, done = 0;
+  async function worker() {
+    while (next < meta.chunks.length) {
+      const idx = next++;
+      const chunk = meta.chunks[idx];
+      const size = chunk.offsets[1] - chunk.offsets[0];
+      parts[idx] = await fetchWithRetry(MODEL_BASE + chunk.name, size, null);
+      done += size;
+      onModelProgress('fetch:' + path, done, meta.size);
+    }
+  }
+  await Promise.all([worker(), worker()]);
+  return new Blob(parts, { type: meta.mime });
+}
+
+function ensureU2netSession() {
+  if (!u2SessionPromise) {
+    u2SessionPromise = (async () => {
+      const ort = (await import(MODEL_BASE + 'ort.mjs')).default;
+      const [wasmBlob, mjsBlob, modelBlob] = await Promise.all([
+        fetchChunkedResource('/onnxruntime-web/ort-wasm-simd-threaded.wasm'),
+        fetchChunkedResource('/onnxruntime-web/ort-wasm-simd-threaded.mjs'),
+        fetchWithRetry(U2NET_URL, 4574861, '/models/u2netp'),
+      ]);
+      ort.env.wasm.numThreads = 1;
+      ort.env.wasm.wasmPaths = {
+        wasm: URL.createObjectURL(wasmBlob),
+        mjs: URL.createObjectURL(mjsBlob),
+      };
+      const modelBuf = await modelBlob.arrayBuffer();
+      const session = await ort.InferenceSession.create(modelBuf, {
+        executionProviders: ['wasm'],
+        graphOptimizationLevel: 'all',
+      });
+      return { ort, session };
+    })().catch((err) => { u2SessionPromise = null; throw err; }); // never poison retries
+  }
+  return u2SessionPromise;
+}
+
+// preparedCanvas: opaque RGB at output size (<=2048). Returns PNG blob
+// with alpha = u2netp mask, same shape refineResult/result flow expects.
+async function u2netRemove(preparedCanvas) {
+  const { ort, session } = await ensureU2netSession();
+  if (busy) setStage('detect', 64);
+  const small = document.createElement('canvas');
+  small.width = 320; small.height = 320;
+  const sctx = small.getContext('2d', { willReadFrequently: true });
+  sctx.drawImage(preparedCanvas, 0, 0, 320, 320); // fit:'fill', like server
+  const px = sctx.getImageData(0, 0, 320, 320).data;
+  zeroCanvas(small);
+  const plane = 320 * 320;
+  const input = new Float32Array(3 * plane);
+  for (let i = 0; i < plane; i++) {
+    for (let c = 0; c < 3; c++) {
+      input[c * plane + i] = (px[i * 3 + c] / 255 - U2_MEAN[c]) / U2_STD[c];
+    }
+  }
+  if (busy) setStage('remove', 82);
+  const feeds = { [session.inputNames[0]]: new ort.Tensor('float32', input, [1, 3, 320, 320]) };
+  const results = await session.run(feeds);
+  const mask = results[session.outputNames[0]].data; // 320x320
+  if (busy) setStage('refine', 92);
+  // Min-max normalize to 0..255 (u2net/rembg standard, mirrors server).
+  let min = Infinity, max = -Infinity;
+  for (let i = 0; i < plane; i++) {
+    if (mask[i] < min) min = mask[i];
+    if (mask[i] > max) max = mask[i];
+  }
+  const range = max - min || 1;
+  const maskCanvas = document.createElement('canvas');
+  maskCanvas.width = 320; maskCanvas.height = 320;
+  const mctx = maskCanvas.getContext('2d');
+  const mimg = mctx.createImageData(320, 320);
+  for (let i = 0; i < plane; i++) {
+    mimg.data[i * 4] = 255; mimg.data[i * 4 + 1] = 255; mimg.data[i * 4 + 2] = 255;
+    mimg.data[i * 4 + 3] = Math.round(((mask[i] - min) / range) * 255);
+  }
+  mctx.putImageData(mimg, 0, 0);
+  const out = document.createElement('canvas');
+  out.width = preparedCanvas.width; out.height = preparedCanvas.height;
+  const octx = out.getContext('2d');
+  octx.drawImage(preparedCanvas, 0, 0);
+  octx.globalCompositeOperation = 'destination-in';
+  octx.imageSmoothingEnabled = true;
+  octx.imageSmoothingQuality = 'high';
+  octx.drawImage(maskCanvas, 0, 0, out.width, out.height);
+  zeroCanvas(maskCanvas);
+  if (busy) setStage('prepare', 96);
+  const blob = await canvasBlob(out, 'image/png');
+  zeroCanvas(out);
+  if (!blob) throw new Error('Could not prepare that image.');
+  return blob;
+}
+
+// Shim with the library's removeBackground(blob, config) shape so
+// refineResult flip-TTA / zoom / flip rescues work unchanged in Fast.
+async function u2netRemoveBlob(blob) {
+  const bmp = await createImageBitmap(blob).catch(() => null);
+  let url = null, src = bmp;
+  if (!src) { url = URL.createObjectURL(blob); src = await loadImage(url); }
+  try {
+    const w = bmp ? bmp.width : src.naturalWidth;
+    const h = bmp ? bmp.height : src.naturalHeight;
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(src, 0, 0, w, h);
+    const out = await u2netRemove(canvas);
+    zeroCanvas(canvas);
+    return out;
+  } finally {
+    if (bmp && bmp.close) bmp.close();
+    if (url) URL.revokeObjectURL(url);
+  }
+}
+
 let aiStatusTimer = null;
 function setAiStatus(text, ready) {
   // Shown on BOTH upload and preview steps (preload often runs in preview).
@@ -389,6 +545,10 @@ async function preloadAi(q) {
   preloadInFlight = q;
   try {
     setAiStatus(`Preparing ${QUALITY_LABEL[q]} AI…`);
+    if (q === 'small') {
+      // Fast = server-first, zero download: just warm the API.
+      await fetch('https://freebgremover-one.vercel.app/api/health').catch(() => {});
+    } else {
     const { preload } = await loadLibrary();
     if (typeof preload === 'function') {
       resetDownload(q);
@@ -400,6 +560,7 @@ async function preloadAi(q) {
         new Promise((_, reject) => setTimeout(() => reject(new Error('preload timeout')), 180000)),
       ]);
       if (cfg.fetchArgs.cache === 'reload') goodFresh = false; // fresh success: reset
+    }
     }
     markAiReady(q);
     setAiStatus(`${QUALITY_LABEL[q]} AI ready — images take seconds`, true);
@@ -1030,6 +1191,48 @@ async function flipPass(preparedCanvas, removeBackground, q) {
   return { blob, ...stats, w: pw, h: ph };
 }
 
+// ---------- Fast mode: server-first, zero download ----------
+async function serverRemove(preparedCanvas) {
+  const scale = Math.min(1, 1600 / Math.max(preparedCanvas.width, preparedCanvas.height));
+  const up = document.createElement('canvas');
+  up.width = Math.max(1, Math.round(preparedCanvas.width * scale));
+  up.height = Math.max(1, Math.round(preparedCanvas.height * scale));
+  up.getContext('2d').drawImage(preparedCanvas, 0, 0, up.width, up.height);
+  let jpg = null;
+  for (const quality of [0.85, 0.7, 0.55, 0.4]) {
+    jpg = await canvasBlob(up, 'image/jpeg', quality);
+    if (jpg && jpg.size <= 500 * 1024) break;
+  }
+  zeroCanvas(up);
+  if (!jpg) throw new Error('Could not prepare that image.');
+  setStickyNote('Uploading photo…');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 30000);
+  let resp;
+  try {
+    resp = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: jpg, signal: ctrl.signal });
+  } finally { clearTimeout(timer); }
+  if (!resp.ok) throw new Error('Server removal failed (' + resp.status + ')');
+  setStickyNote('Removing background on server…');
+  const webp = await resp.blob();
+  // Convert WebP alpha result to PNG at prepared size, RGB from prepared.
+  const bmp = await createImageBitmap(webp).catch(() => null);
+  let src = bmp, url = null;
+  if (!src) { url = URL.createObjectURL(webp); src = await loadImage(url); }
+  const out = document.createElement('canvas');
+  out.width = preparedCanvas.width; out.height = preparedCanvas.height;
+  const octx = out.getContext('2d');
+  octx.drawImage(preparedCanvas, 0, 0);
+  octx.globalCompositeOperation = 'destination-in';
+  octx.drawImage(src, 0, 0, out.width, out.height);
+  if (bmp && bmp.close) bmp.close();
+  if (url) URL.revokeObjectURL(url);
+  const png = await canvasBlob(out, 'image/png');
+  zeroCanvas(out);
+  if (!png) throw new Error('Could not prepare result.');
+  return png;
+}
+
 async function startProcessing() {
   if (busy || !lastFile) return;
   clearError();
@@ -1060,14 +1263,24 @@ async function startProcessing() {
     else {
       // Download stage appears only when fetch progress actually runs.
       pctCap = Math.max(pctCap, 18);
-      els.progressPct.textContent = `Preparing the ${QUALITY_LABEL[q]} AI model (${QUALITY_SIZE[q]}, first time only)…`;
+      els.progressPct.textContent = q === 'small' ? 'Uploading photo to server…' : `Preparing the ${QUALITY_LABEL[q]} AI model (${QUALITY_SIZE[q]}, first time only)…`;
     }
 
-    const { removeBackground } = await loadLibrary();
+    // Fast: u2netp shim (same shape, rescues unchanged). Best: ISNet lib.
+    const removeBackground = q === 'small'
+      ? u2netRemoveBlob
+      : (await loadLibrary()).removeBackground;
     let blob;
     try {
       resetDownload(q);
-      blob = await removeBackground(inputBlob, buildConfig(q));
+      if (q === 'small') {
+        try { blob = await serverRemove(prepared.canvas); }
+        catch (serverErr) {
+          console.warn('Server removal failed, falling back to on-device:', serverErr);
+          setStickyNote('Server busy — removing on your device instead…');
+          blob = await u2netRemove(prepared.canvas);
+        }
+      } else blob = await removeBackground(inputBlob, buildConfig(q));
     } catch (firstErr) {
       console.warn('First attempt failed, retrying fresh:', firstErr);
       configVersion++;
@@ -1079,7 +1292,9 @@ async function startProcessing() {
       zeroCanvas(prepared.canvas);
       prepared = smaller;
       resetDownload(q);
-      blob = await removeBackground(smallerBlob, buildConfig(q, true));
+      blob = q === 'small'
+        ? await u2netRemove(smaller.canvas)
+        : await removeBackground(smallerBlob, buildConfig(q, true));
     }
     markAiReady(q);
     setStage('refine', 93);

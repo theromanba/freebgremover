@@ -28,7 +28,7 @@
 {"@context":"https://schema.org","@type":"FAQPage","mainEntity":[
 {"@type":"Question","name":"Is this background remover really free?","acceptedAnswer":{"@type":"Answer","text":"Yes. It is completely free with no sign-up, no watermark and no limit, because the AI runs on your own device instead of a paid server."}},
 {"@type":"Question","name":"Are my photos uploaded to a server?","acceptedAnswer":{"@type":"Answer","text":"No. Your image is processed entirely inside your browser and never leaves your device."}},
-{"@type":"Question","name":"Why does the first image take longer?","acceptedAnswer":{"@type":"Answer","text":"The first time, your browser downloads the AI model once (Fast ≈57 MB, Best ≈100 MB). After that it is cached, so every next image is processed in seconds, even offline."}},
+{"@type":"Question","name":"Why does the first image take longer?","acceptedAnswer":{"@type":"Answer","text":"Fast mode needs no download — your photo is processed on our server in seconds. Best mode downloads the AI model once (≈100 MB), then works in your browser."}},
 {"@type":"Question","name":"What formats can I download?","acceptedAnswer":{"@type":"Answer","text":"Transparent PNG, PNG with a new background color, gradient, blurred original or your own image, or JPG — at the original size or a resize preset."}},
 {"@type":"Question","name":"Which images work best?","acceptedAnswer":{"@type":"Answer","text":"Clear subjects — people, products, animals, cars. Images over 2048 px are scaled down automatically to keep your browser fast."}}
 ]}
@@ -91,7 +91,7 @@
             <label><input type="radio" name="quality" value="medium"><span>Best</span></label>
           </div>
         </div>
-        <p class="fineprint">First use downloads the AI model once (Fast ≈57 MB · Best ≈100 MB). After that, every image takes seconds.</p>
+        <p class="fineprint">Fast: no download, processed on server in seconds. Best: ≈100 MB model download once, finer edges.</p>
         <p class="ai-status" id="aiStatus" role="status" aria-live="polite" hidden></p>
       </div>
 
@@ -105,7 +105,7 @@
             <label><input type="radio" name="qualityPreview" value="medium"><span>Best</span></label>
           </div>
         </div>
-        <p class="fineprint">Fast ≈57 MB once · Best ≈100 MB once, finer edges.</p>
+        <p class="fineprint">Fast: no download · Best ≈100 MB once, finer edges.</p>
         <p class="ai-status" id="aiStatusPreview" role="status" aria-live="polite" hidden></p>
         <button class="btn btn-primary btn-remove" id="removeBtn" type="button">Remove Background</button>
         <button class="btn btn-text" id="changeBtn" type="button">Choose a different image</button>
@@ -264,7 +264,7 @@
     <div class="faq-list">
       <details class="card faq"><summary>Is this background remover really free?</summary><p>Yes. It is completely free with no sign-up, no watermark and no limit, because the AI runs on your own device instead of a paid server.</p></details>
       <details class="card faq"><summary>Are my photos uploaded to a server?</summary><p>No. Your image is processed entirely inside your browser and never leaves your device.</p></details>
-      <details class="card faq"><summary>Why does the first image take longer?</summary><p>The first time, your browser downloads the AI model once (Fast ≈57 MB, Best ≈100 MB). After that it is cached, so every next image is processed in seconds, even offline.</p></details>
+      <details class="card faq"><summary>Why does the first image take longer?</summary><p>Fast mode needs no download — your photo is processed on our server in seconds. Best mode downloads the AI model once (≈100 MB), then works in your browser.</p></details>
       <details class="card faq"><summary>What formats can I download?</summary><p>Transparent PNG, PNG with a new background color, gradient, blurred original or your own image, or JPG — at the original size or a resize preset.</p></details>
       <details class="card faq"><summary>Which images work best?</summary><p>Clear subjects — people, products, animals, cars. Images over 2048 px are scaled down automatically to keep your browser fast.</p></details>
     </div>
