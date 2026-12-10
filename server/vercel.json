@@ -1,1 +1,9 @@
-{"functions": {"api/remove.js": {"includeFiles": "{u2netp.onnx,lib/**}", "maxDuration": 60, "memory": 2048}}}
+{
+ "functions": {
+  "api/remove.js": {
+   "includeFiles": "{u2netp.onnx,isnet_quint8.part00,isnet_quint8.part01,lib/**}",
+   "maxDuration": 60,
+   "memory": 2048
+  }
+ }
+}
