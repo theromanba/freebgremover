@@ -1,1 +1,14 @@
-{"description":"FreeBgRemover API proxy (Render -> Vercel inference), zero dependencies","engines":{"node":">=18"},"main":"server.js","name":"freebgremover-api","private":true,"scripts":{"start":"node server.js"},"version":"2.0.0"}
+{
+  "name": "freebgremover-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FreeBgRemover background removal API (Vercel Function, ISNet + u2netp)",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "postinstall": "node scripts/prune.js"
+  },
+  "dependencies": {
+    "onnxruntime-node": "^1.17.3",
+    "sharp": "^0.34.0"
+  }
+}
