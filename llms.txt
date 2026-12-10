@@ -12,3 +12,10 @@
 - Price: free, no credits, no sign-up, no watermark, commercial use allowed.
 - Input: JPG, PNG, WebP, HEIC. Output: transparent PNG or JPG, up to 2048 px, resize presets included.
 - Privacy: images are processed on the server and not stored after the result is created.
+- [Profile Picture Background Remover](https://freebgremover-bcga.onrender.com/profile-picture-background-remover.html)
+- [JPG to Transparent PNG](https://freebgremover-bcga.onrender.com/jpg-to-transparent-png.html)
+- [Background Eraser](https://freebgremover-bcga.onrender.com/background-eraser.html)
+- [Ecommerce White Background](https://freebgremover-bcga.onrender.com/ecommerce-white-background.html)
+- [Signature Background Remover](https://freebgremover-bcga.onrender.com/signature-background-remover.html)
+- [Logo Background Remover](https://freebgremover-bcga.onrender.com/logo-background-remover.html)
+- [Image Background Size Guide](https://freebgremover-bcga.onrender.com/image-background-size-guide.html): passport, marketplace and social image sizes.
