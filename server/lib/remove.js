@@ -4,7 +4,7 @@ const sharp = require('sharp');
 const ort = require('onnxruntime-node');
 
 const MAX_SIDE = 2048;
-const MODEL_PATH = path.join(process.cwd(), 'u2netp.onnx');
+const fs=require('fs');const MODEL_PATH=[path.join(process.cwd(),'u2netp.onnx'),path.join(__dirname,'..','u2netp.onnx'),'/var/task/u2netp.onnx','/var/task/server/u2netp.onnx'].find(p=>fs.existsSync(p))||path.join(process.cwd(),'u2netp.onnx');
 const MEAN = [0.485, 0.456, 0.406];
 const STD = [0.229, 0.224, 0.225];
 sharp.cache(false);
