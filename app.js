@@ -54,6 +54,28 @@ const els = {
 };
 
 document.querySelectorAll('[data-brand]').forEach((el) => { el.textContent = BRAND; });
+
+// Anonymous analytics (analytics.js). Fire-and-forget, never awaited,
+// never throws into the tool, and never receives image data or file names.
+function trackEvent(type, meta) {
+  try { if (window.FBRAnalytics) window.FBRAnalytics.track(type, meta); } catch (e) { /* ignore */ }
+}
+let processingStartedAt = 0;
+function sizeBucket(bytes) {
+  const mb = bytes / 1048576;
+  return mb < 0.5 ? '<0.5MB' : mb < 1 ? '0.5-1MB' : mb < 2 ? '1-2MB' : mb < 3.8 ? '2-3.8MB' : '3.8MB+';
+}
+function analyticsErrorCode(err) {
+  if (err && err.code) return String(err.code).slice(0, 40);
+  const m = String((err && err.message) || '');
+  if (/heic/i.test(m)) return 'HEIC';
+  if (/memory|allocation/i.test(m)) return 'MEMORY';
+  if (/Failed to fetch|NetworkError|network/i.test(m)) return 'NETWORK';
+  if (/decode|read that image|prepare that image/i.test(m)) return 'DECODE';
+  if (/timeout|timed out|abort/i.test(m)) return 'TIMEOUT';
+  if (/server|50\d|422|413/i.test(m)) return 'SERVER';
+  return 'OTHER';
+}
 document.title = document.title.replaceAll('FreeBgRemover', BRAND);
 
 let lib = null;                 // { removeBackground, preload }
@@ -589,7 +611,7 @@ async function preloadAi(q) {
 });
 
 // ---------- input handling ----------
-els.browseBtn.addEventListener('click', (e) => { e.stopPropagation(); els.fileInput.click(); });
+els.browseBtn.addEventListener('click', (e) => { e.stopPropagation(); trackEvent('browse_click'); els.fileInput.click(); });
 els.dropzone.addEventListener('click', () => els.fileInput.click());
 els.dropzone.addEventListener('keydown', (e) => {
   // Nested button: keys on the button must not also trigger the dropzone
@@ -638,6 +660,7 @@ document.addEventListener('paste', (e) => {
   if (item) { const f = item.getAsFile(); if (f) handleFile(f); }
 });
 els.sampleBtn.addEventListener('click', async () => {
+  trackEvent('sample_click');
   try {
     // demo-before.jpg IS the sample (was duplicated as sample.jpg).
     const res = await fetch('demo-before.jpg');
@@ -647,11 +670,12 @@ els.sampleBtn.addEventListener('click', async () => {
 });
 els.retryBtn.addEventListener('click', () => {
   if (!lastFile || busy) return;
+  trackEvent('retry_click');
   decodeAttempt++;
   clearPendingDecoded(); // force a real re-decode on the rotated path
   startProcessing();
 });
-els.removeBtn.addEventListener('click', () => { if (pending && !busy) startProcessing(); });
+els.removeBtn.addEventListener('click', () => { if (pending && !busy) { trackEvent('remove_click'); startProcessing(); } });
 els.changeBtn.addEventListener('click', () => { fileGen++; clearPending(); clearError(); show('upload'); });
 
 // ---------- robust decoding (HEIC / huge / odd formats) ----------
@@ -880,6 +904,13 @@ async function handleFile(file) {
     return;
   }
   lastFile = file;
+  trackEvent('upload_selected', {
+    file_type: isHeic ? 'heic' : String(file.type || 'unknown').slice(0, 40),
+    size_bucket: sizeBucket(file.size),
+    is_heic: !!isHeic,
+    width: sniffed ? sniffed.w : 0,
+    height: sniffed ? sniffed.h : 0
+  });
   baseName = sanitizeName(file.name || 'image');
   if (currentStep === 'result') { clearCustomBg(); releaseResult(); } // new image over a result
   clearPending();
@@ -1421,6 +1452,7 @@ async function installDirectResult(webp, isRerun) {
 
 async function startProcessing() {
   if (busy || !lastFile) return;
+  processingStartedAt = Date.now();
   clearError();
   busy = true;
   usedFreshThisRun = false;
@@ -1440,6 +1472,7 @@ async function startProcessing() {
         try {
           const webp = await serverRemoveDirect(lastFile);
           await installDirectResult(webp, isRerun);
+          trackEvent('image_success', { route: 'server_direct', duration_ms: Date.now() - processingStartedAt, is_rerun: !!isRerun });
           return;
         } catch (directErr) {
           console.warn('Direct server removal failed, trying on-device path:', directErr);
@@ -1590,9 +1623,11 @@ async function startProcessing() {
     clearPending(); // decoded image + preview released; lastFile kept for re-run
     show('result');
     requestAnimationFrame(syncBeforeWidth);
+    trackEvent('image_success', { route: directFailed ? 'device_fallback' : 'server_or_device', duration_ms: Date.now() - processingStartedAt, is_rerun: !!isRerun });
     if (usedFreshThisRun) goodFresh = false; // one fresh success is enough
   } catch (err) {
     console.error('Background removal failed:', err);
+    trackEvent('image_error', { error_code: analyticsErrorCode(err), duration_ms: Date.now() - processingStartedAt });
     if (err.code !== 'EMPTY' && err.code !== 'TOO_LARGE') {
       configVersion++;
       goodFresh = true; // next attempt bypasses a possibly-poisoned cache once
@@ -2014,10 +2049,15 @@ async function download(format, ext) {
     a.download = `${sanitizeName(baseName)}-no-background${suffix}.${realExt}`;
     document.body.appendChild(a);
     a.click();
+    trackEvent(realExt === 'jpg' ? 'download_jpg' : 'download_png', {
+      format: realExt, background: String(chosenBg).slice(0, 30),
+      preset: String(resizePreset).slice(0, 30), shadow: !!shadowOn
+    });
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   } catch (err) {
     console.error(err);
+    trackEvent('download_error', { format: ext });
     showError('Download failed. Please try again.', false);
   } finally {
     downloading = false;
@@ -2029,6 +2069,7 @@ async function download(format, ext) {
 els.dlPng.addEventListener('click', () => download('image/png', 'png'));
 els.dlJpg.addEventListener('click', () => download('image/jpeg', 'jpg'));
 els.againBtn.addEventListener('click', () => {
+  trackEvent('again_click');
   fileGen++;
   clearError();
   clearCustomBg();
